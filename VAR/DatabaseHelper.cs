@@ -26,11 +26,16 @@ namespace VAR
             EnsureColumnExists(connection, "CreatedBy", "TEXT");
             EnsureColumnExists(connection, "Notes", "TEXT");
             EnsureColumnExists(connection, "Exclusions", "TEXT");
+            EnsureColumnExists(connection, "SimproJobId", "INTEGER");
+            EnsureColumnExists(connection, "SimproSectionId", "INTEGER");
+            EnsureColumnExists(connection, "SimproCostCenterId", "INTEGER");
+            EnsureColumnExists(connection, "SimproSyncedAt", "TEXT");
+            EnsureColumnExists(connection, "SimproJobNumber", "TEXT", "Project");
         }
 
-        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string columnDefinition)
+        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string columnDefinition, string tableName = "Variations")
         {
-            string checkColumn = "PRAGMA table_info(Variations)";
+            string checkColumn = $"PRAGMA table_info({tableName})";
             using var checkCommand = new SQLiteCommand(checkColumn, connection);
             using var reader = checkCommand.ExecuteReader();
 
@@ -47,7 +52,7 @@ namespace VAR
 
             if (!hasColumn)
             {
-                string addColumn = $"ALTER TABLE Variations ADD COLUMN {columnName} {columnDefinition}";
+                string addColumn = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefinition}";
                 using var alterCommand = new SQLiteCommand(addColumn, connection);
                 alterCommand.ExecuteNonQuery();
             }
@@ -83,7 +88,7 @@ namespace VAR
             using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
             connection.Open();
 
-            string query = "SELECT ProjectName, ProjectNumber, ClientName FROM Project LIMIT 1";
+            string query = "SELECT ProjectName, ProjectNumber, ClientName, SimproJobNumber FROM Project LIMIT 1";
             using var command = new SQLiteCommand(query, connection);
             using var reader = command.ExecuteReader();
 
@@ -92,6 +97,7 @@ namespace VAR
                 projectInfo.ProjectName = reader.GetString(0);
                 projectInfo.ProjectNumber = reader.GetString(1);
                 projectInfo.ClientName = reader.GetString(2);
+                projectInfo.SimproJobNumber = reader.IsDBNull(3) ? null : reader.GetString(3);
             }
 
             return projectInfo;
@@ -106,7 +112,8 @@ namespace VAR
 
             string query = @"SELECT Id, VariationNumber, VariationName, VariationDate, ClientContact,
                             IsApproved, IsVoided, ApprovedBy, ApprovedDate, PurchaseOrder, JobNumber, TotalValue, DisplayOrder,
-                            CreatedBy, Notes, Exclusions
+                            CreatedBy, Notes, Exclusions,
+                            SimproJobId, SimproSectionId, SimproCostCenterId, SimproSyncedAt
                             FROM Variations ORDER BY DisplayOrder, Id";
 
             using var command = new SQLiteCommand(query, connection);
@@ -131,7 +138,11 @@ namespace VAR
                     DisplayOrder = reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
                     CreatedBy = reader.IsDBNull(13) ? null : reader.GetString(13),
                     Notes = reader.IsDBNull(14) ? null : reader.GetString(14),
-                    Exclusions = reader.IsDBNull(15) ? null : reader.GetString(15)
+                    Exclusions = reader.IsDBNull(15) ? null : reader.GetString(15),
+                    SimproJobId = reader.IsDBNull(16) ? null : reader.GetInt32(16),
+                    SimproSectionId = reader.IsDBNull(17) ? null : reader.GetInt32(17),
+                    SimproCostCenterId = reader.IsDBNull(18) ? null : reader.GetInt32(18),
+                    SimproSyncedAt = reader.IsDBNull(19) ? null : reader.GetString(19)
                 });
             }
 
@@ -173,7 +184,8 @@ namespace VAR
 
             string query = @"SELECT Id, VariationNumber, VariationName, VariationDate, ClientContact,
                             IsApproved, IsVoided, ApprovedBy, ApprovedDate, PurchaseOrder, JobNumber, TotalValue, DisplayOrder,
-                            CreatedBy, Notes, Exclusions
+                            CreatedBy, Notes, Exclusions,
+                            SimproJobId, SimproSectionId, SimproCostCenterId, SimproSyncedAt
                             FROM Variations WHERE Id = @id";
 
             using var command = new SQLiteCommand(query, connection);
@@ -199,7 +211,11 @@ namespace VAR
                     DisplayOrder = reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
                     CreatedBy = reader.IsDBNull(13) ? null : reader.GetString(13),
                     Notes = reader.IsDBNull(14) ? null : reader.GetString(14),
-                    Exclusions = reader.IsDBNull(15) ? null : reader.GetString(15)
+                    Exclusions = reader.IsDBNull(15) ? null : reader.GetString(15),
+                    SimproJobId = reader.IsDBNull(16) ? null : reader.GetInt32(16),
+                    SimproSectionId = reader.IsDBNull(17) ? null : reader.GetInt32(17),
+                    SimproCostCenterId = reader.IsDBNull(18) ? null : reader.GetInt32(18),
+                    SimproSyncedAt = reader.IsDBNull(19) ? null : reader.GetString(19)
                 };
             }
 
@@ -669,5 +685,33 @@ namespace VAR
             command.Parameters.AddWithValue("@id", variationId);
             command.ExecuteNonQuery();
         }
+    
+        public void UpdateSimproJobNumber(string? simproJobNumber)
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+
+            string update = "UPDATE Project SET SimproJobNumber = @jobNumber";
+            using var command = new SQLiteCommand(update, connection);
+            command.Parameters.AddWithValue("@jobNumber", string.IsNullOrWhiteSpace(simproJobNumber) ? DBNull.Value : simproJobNumber.Trim());
+            command.ExecuteNonQuery();
+        }
+
+        public void SaveSimproLink(int variationId, int? jobId, int? sectionId, int? costCenterId, string? syncedAt)
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+
+            string update = @"UPDATE Variations SET SimproJobId = @jobId, SimproSectionId = @sectionId,
+                SimproCostCenterId = @costCenterId, SimproSyncedAt = @syncedAt WHERE Id = @id";
+            using var command = new SQLiteCommand(update, connection);
+            command.Parameters.AddWithValue("@jobId", (object?)jobId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@sectionId", (object?)sectionId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@costCenterId", (object?)costCenterId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@syncedAt", (object?)syncedAt ?? DBNull.Value);
+            command.Parameters.AddWithValue("@id", variationId);
+            command.ExecuteNonQuery();
+        }
     }
+
 }

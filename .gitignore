@@ -53,3 +53,7 @@ Thumbs.db
 *.png
 *.jpg
 *.jpeg
+
+# Simpro API key - never commit the real settings file
+simpro.json
+!VAR/config-templates/simpro.json

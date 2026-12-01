@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VAR
@@ -36,6 +37,10 @@ namespace VAR
         private Button btnMoveUp;
         private Button btnMoveDown;
         private Button btnPrintSummary;
+        private Button btnSendToSimpro;
+        private Button btnSimproJob;
+        private SimproSettings? _simproSettings;
+        private string? _simproSettingsError;
         private int _selectedRowIndex = -1;
 
         // Buttons row + the three summary boxes are pinned to the bottom of the window; the
@@ -84,7 +89,7 @@ namespace VAR
                 Location = new Point(20, 20),
                 Size = new Size(800, 25),
                 Font = new Font("Arial", 12, FontStyle.Bold),
-                Text = $"Project: {_projectInfo.ProjectName} {_projectInfo.ProjectNumber} - Client: {_projectInfo.ClientName}",
+                Text = ProjectLabelText(),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
 
@@ -248,6 +253,34 @@ namespace VAR
             btnPrintSummary.FlatAppearance.BorderSize = 0;
             btnPrintSummary.Click += BtnPrintSummary_Click;
 
+            btnSendToSimpro = new Button
+            {
+                Location = new Point(1040, 420),
+                Size = new Size(160, 35),
+                Text = "Send to Simpro",
+                BackColor = Color.FromArgb(0, 120, 212),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 10, FontStyle.Bold),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            btnSendToSimpro.FlatAppearance.BorderSize = 0;
+            btnSendToSimpro.Click += BtnSendToSimpro_Click;
+
+            btnSimproJob = new Button
+            {
+                Location = new Point(1210, 420),
+                Size = new Size(170, 35),
+                Text = SimproJobButtonText(),
+                BackColor = Color.FromArgb(225, 230, 240),
+                ForeColor = Color.Black,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 9),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            btnSimproJob.FlatAppearance.BorderSize = 0;
+            btnSimproJob.Click += BtnSimproJob_Click;
+
             // Summary boxes
             grpAllVariations = new GroupBox
             {
@@ -362,6 +395,8 @@ namespace VAR
             this.Controls.Add(btnMoveUp);
             this.Controls.Add(btnMoveDown);
             this.Controls.Add(btnPrintSummary);
+            this.Controls.Add(btnSendToSimpro);
+            this.Controls.Add(btnSimproJob);
             this.Controls.Add(grpAllVariations);
             this.Controls.Add(grpApprovedVariations);
             this.Controls.Add(grpVoidedVariations);
@@ -436,6 +471,8 @@ namespace VAR
             btnMoveUp.Top = buttonsTop;
             btnMoveDown.Top = buttonsTop;
             btnPrintSummary.Top = buttonsTop;
+            btnSendToSimpro.Top = buttonsTop;
+            btnSimproJob.Top = buttonsTop;
 
             int allVariationsTop = buttonsTop + ButtonRowHeight + GapButtonsToSummary;
             grpAllVariations.Top = allVariationsTop;
@@ -529,6 +566,15 @@ namespace VAR
                 FillWeight = 117,
                 ReadOnly = true,
                 Name = "ApprovedDate"
+            });
+
+            dgvVariations.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                DataPropertyName = "SimproStatus",
+                HeaderText = "Simpro",
+                FillWeight = 117,
+                ReadOnly = true,
+                Name = "SimproStatus"
             });
 
             // Add print button column
@@ -680,7 +726,15 @@ namespace VAR
             if (columnName == "PurchaseOrder")
             {
                 var newPurchaseOrder = dgvVariations.Rows[e.RowIndex].Cells["PurchaseOrder"].Value?.ToString();
-                _dbHelper.UpdatePurchaseOrder(variation.Id, newPurchaseOrder);
+                if ((newPurchaseOrder ?? "") != (variation.PurchaseOrder ?? ""))
+                {
+                    _dbHelper.UpdatePurchaseOrder(variation.Id, newPurchaseOrder);
+                    if (variation.IsApproved && variation.IsInSimpro)
+                    {
+                        int variationId = variation.Id;
+                        BeginInvoke(new Action(() => OfferSimproResend(variationId, "The purchase order has changed.")));
+                    }
+                }
             }
             else if (columnName == "JobNumber")
             {
@@ -787,20 +841,32 @@ namespace VAR
             if (selectedValue == "Approved")
             {
                 var approvalForm = new ApprovalForm(_dbHelper.GetClientContacts());
-                if (approvalForm.ShowDialog() == DialogResult.OK)
+                bool approved = approvalForm.ShowDialog() == DialogResult.OK;
+                if (approved)
                 {
                     _dbHelper.ApproveVariation(variation.Id, approvalForm.ApprovedBy);
                 }
                 LoadData();
+                if (approved)
+                {
+                    int variationId = variation.Id;
+                    BeginInvoke(new Action(() => OfferSimproSendAfterApproval(variationId)));
+                }
             }
             else if (selectedValue == "Voided")
             {
                 var voidForm = new VoidReasonForm();
-                if (voidForm.ShowDialog() == DialogResult.OK)
+                bool voided = voidForm.ShowDialog() == DialogResult.OK;
+                if (voided)
                 {
                     _dbHelper.VoidVariation(variation.Id, voidForm.VoidReason);
                 }
                 LoadData();
+                if (voided && variation.IsInSimpro)
+                {
+                    int variationId = variation.Id;
+                    BeginInvoke(new Action(() => OfferSimproNotApproved(variationId, voided: true)));
+                }
             }
             else if (selectedValue == "Pending")
             {
@@ -815,6 +881,11 @@ namespace VAR
                     _dbHelper.UnapproveVariation(variation.Id);
                 }
                 LoadData();
+                if (result == DialogResult.Yes && variation.IsInSimpro)
+                {
+                    int variationId = variation.Id;
+                    BeginInvoke(new Action(() => OfferSimproNotApproved(variationId, voided: false)));
+                }
             }
         }
 
@@ -867,6 +938,11 @@ namespace VAR
             editorForm.ShowDialog();
             // Always refresh when editor closes, regardless of save status
             LoadData();
+
+            if (editorForm.SavedAnyChanges && selectedVariation.IsApproved && selectedVariation.IsInSimpro)
+            {
+                OfferSimproResend(selectedVariation.Id, "You've changed this variation.");
+            }
         }
 
         private void BtnDeleteVariation_Click(object? sender, EventArgs e)
@@ -882,8 +958,11 @@ namespace VAR
             var variations = _dbHelper.GetAllVariations();
             var selectedVariation = variations[_selectedRowIndex];
 
+            string simproNote = selectedVariation.IsInSimpro
+                ? $"\n\nIt is also in Simpro job #{selectedVariation.SimproJobId}. Deleting it here won't remove it from Simpro - do that in Simpro if needed."
+                : "";
             var result = MessageBox.Show(
-                $"Are you sure you want to delete variation '{selectedVariation.VariationNumber} - {selectedVariation.VariationName}'?",
+                $"Are you sure you want to delete variation '{selectedVariation.VariationNumber} - {selectedVariation.VariationName}'?{simproNote}",
                 "Confirm Delete",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning);
@@ -1037,6 +1116,204 @@ namespace VAR
             {
                 MessageBox.Show($"Error generating PDF: {ex.Message}", "Error",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        // ===================== Simpro =====================
+
+        private string ProjectLabelText()
+        {
+            return $"Project: {_projectInfo.ProjectName} {_projectInfo.ProjectNumber} - Client: {_projectInfo.ClientName}";
+        }
+
+        private string SimproJobButtonText()
+        {
+            int? job = SimproSync.ResolveJobNumber(_projectInfo);
+            return job.HasValue ? $"Simpro Job: #{job}" : "Simpro Job: not set";
+        }
+
+        /// <summary>Loads simpro.json once. Returns null (after telling the user why) if Simpro isn't set up.</summary>
+        private SimproSettings? GetSimproSettings(bool showMessage)
+        {
+            if (_simproSettings == null && _simproSettingsError == null)
+            {
+                try { _simproSettings = SimproSettings.Load(); }
+                catch (SimproException ex) { _simproSettingsError = ex.Message; }
+            }
+
+            if (_simproSettings != null && _simproSettings.IsConfigured)
+                return _simproSettings;
+
+            if (showMessage)
+            {
+                string why = _simproSettingsError ??
+                    $"Simpro isn't set up on this computer yet.\n\nAdd your Simpro details to:\n{SimproSettings.SettingsPath}";
+                MessageBox.Show(why, "Simpro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            return null;
+        }
+
+        private Variation? GetSelectedVariation()
+        {
+            if (dgvVariations.SelectedRows.Count == 0) return null;
+            _selectedRowIndex = dgvVariations.SelectedRows[0].Index;
+            var variations = _dbHelper.GetAllVariations();
+            return _selectedRowIndex < variations.Count ? variations[_selectedRowIndex] : null;
+        }
+
+        private async void BtnSendToSimpro_Click(object? sender, EventArgs e)
+        {
+            var variation = GetSelectedVariation();
+            if (variation == null)
+            {
+                MessageBox.Show("Please select a variation to send.", "No Selection",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (variation.IsVoided || !variation.IsApproved)
+            {
+                if (variation.IsInSimpro)
+                {
+                    await RunSimproAsync(sync => sync.SetNotApprovedAsync(variation, variation.IsVoided));
+                }
+                else
+                {
+                    MessageBox.Show("Only approved variations are sent to Simpro.\n\nApprove it first (Action column).",
+                        "Simpro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                return;
+            }
+
+            await SendToSimproAsync(variation.Id, confirm: true);
+        }
+
+        private void BtnSimproJob_Click(object? sender, EventArgs e)
+        {
+            int? current = SimproSync.ResolveJobNumber(_projectInfo);
+            string? input = Prompt.Show(
+                "Simpro job number for this project.\n\nApproved variations are added to this job as embedded variations.\nLeave blank to use the project number.",
+                "Simpro Job",
+                current?.ToString() ?? "");
+            if (input == null) return;
+
+            input = input.Trim();
+            if (input.Length > 0 && !input.All(char.IsDigit))
+            {
+                MessageBox.Show("Enter the job number only, e.g. 1017.", "Simpro Job", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _dbHelper.UpdateSimproJobNumber(input.Length == 0 ? null : input);
+            _projectInfo = _dbHelper.GetProjectInfo();
+            btnSimproJob.Text = SimproJobButtonText();
+        }
+
+        private async void OfferSimproSendAfterApproval(int variationId)
+        {
+            if (GetSimproSettings(showMessage: false) == null) return;
+            var variation = _dbHelper.GetVariation(variationId);
+            if (variation == null || !variation.IsApproved) return;
+
+            string jobText = SimproSync.ResolveJobNumber(_projectInfo)?.ToString() ?? "?";
+            var answer = MessageBox.Show(
+                $"Send {variation.VariationNumber} to Simpro job #{jobText} now?\n\n" +
+                "If you still need to enter the purchase order, choose No - enter the PO, then use Send to Simpro.",
+                "Send to Simpro", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer == DialogResult.Yes)
+                await SendToSimproAsync(variationId, confirm: false);
+        }
+
+        private async void OfferSimproResend(int variationId, string reason)
+        {
+            if (GetSimproSettings(showMessage: false) == null) return;
+            var variation = _dbHelper.GetVariation(variationId);
+            if (variation == null || !variation.IsApproved || !variation.IsInSimpro) return;
+
+            var answer = MessageBox.Show(
+                $"{reason}\n\n{variation.VariationNumber} is in Simpro job #{variation.SimproJobId}. Update Simpro now?",
+                "Update Simpro", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer == DialogResult.Yes)
+                await SendToSimproAsync(variationId, confirm: false);
+        }
+
+        private async void OfferSimproNotApproved(int variationId, bool voided)
+        {
+            if (GetSimproSettings(showMessage: false) == null) return;
+            var variation = _dbHelper.GetVariation(variationId);
+            if (variation == null || !variation.IsInSimpro) return;
+
+            string what = voided ? "mark it Declined" : "set it back to Awaiting Approval";
+            var answer = MessageBox.Show(
+                $"{variation.VariationNumber} is in Simpro job #{variation.SimproJobId}.\n\nUpdate Simpro to {what}? Nothing is deleted in Simpro.",
+                "Update Simpro", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer == DialogResult.Yes)
+                await RunSimproAsync(sync => sync.SetNotApprovedAsync(variation, voided));
+        }
+
+        private async Task SendToSimproAsync(int variationId, bool confirm)
+        {
+            var settings = GetSimproSettings(showMessage: true);
+            if (settings == null) return;
+
+            var variation = _dbHelper.GetVariation(variationId);
+            if (variation == null) return;
+
+            if (confirm)
+            {
+                int? job = SimproSync.ResolveJobNumber(_projectInfo);
+                if (!job.HasValue)
+                {
+                    MessageBox.Show("Set this project's Simpro job number first (Simpro Job button).", "Simpro",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string po = string.IsNullOrWhiteSpace(variation.PurchaseOrder) ? "(none entered)" : variation.PurchaseOrder!;
+                string action = variation.IsInSimpro && variation.SimproJobId == job ? "Update" : "Send";
+                var answer = MessageBox.Show(
+                    $"{action} {variation.VariationNumber} - {variation.VariationName}\n\n" +
+                    $"Simpro job: #{job}\nValue: {variation.TotalValue:C2} ex GST\nPO: {po}",
+                    "Send to Simpro", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (answer != DialogResult.OK) return;
+            }
+
+            await RunSimproAsync(sync => sync.SendApprovedAsync(_projectInfo, variation));
+        }
+
+        private async Task RunSimproAsync(Func<SimproSync, Task<string>> action)
+        {
+            var settings = GetSimproSettings(showMessage: true);
+            if (settings == null) return;
+
+            var sync = new SimproSync(_dbHelper, settings);
+            Cursor = Cursors.WaitCursor;
+            btnSendToSimpro.Enabled = false;
+            string originalText = btnSendToSimpro.Text;
+            btnSendToSimpro.Text = "Sending...";
+            try
+            {
+                string message = await action(sync);
+                LoadData();
+                if (!string.IsNullOrEmpty(message))
+                    MessageBox.Show(message, "Simpro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (SimproException ex)
+            {
+                LoadData();
+                MessageBox.Show(ex.Message, "Simpro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                LoadData();
+                MessageBox.Show($"Unexpected error talking to Simpro:\n{ex.Message}", "Simpro",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                Cursor = Cursors.Default;
+                btnSendToSimpro.Text = originalText;
+                btnSendToSimpro.Enabled = true;
             }
         }
 
@@ -1221,6 +1498,31 @@ namespace VAR
             }
 
             VoidReason = txtVoidReason.Text.Trim();
+        }
+    }
+
+    /// <summary>Minimal single-line text input dialog.</summary>
+    public static class Prompt
+    {
+        public static string? Show(string message, string title, string defaultValue)
+        {
+            using var form = new Form
+            {
+                Text = title,
+                Size = new Size(460, 220),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false,
+                MinimizeBox = false
+            };
+            var label = new Label { Text = message, Location = new Point(15, 12), Size = new Size(420, 75) };
+            var textBox = new TextBox { Text = defaultValue, Location = new Point(15, 92), Size = new Size(415, 25) };
+            var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(260, 130), Size = new Size(80, 30) };
+            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(350, 130), Size = new Size(80, 30) };
+            form.Controls.AddRange(new Control[] { label, textBox, ok, cancel });
+            form.AcceptButton = ok;
+            form.CancelButton = cancel;
+            return form.ShowDialog() == DialogResult.OK ? textBox.Text : null;
         }
     }
 }

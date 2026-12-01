@@ -7,6 +7,9 @@ namespace VAR
         public string ProjectName { get; set; } = "";
         public string ProjectNumber { get; set; } = "";
         public string ClientName { get; set; } = "";
+
+        /// <summary>Simpro job number this project's variations go into. Defaults to ProjectNumber.</summary>
+        public string? SimproJobNumber { get; set; }
     }
 
     public class Variation
@@ -27,6 +30,18 @@ namespace VAR
         public string? CreatedBy { get; set; }
         public string? Notes { get; set; } // displayed to users as "Scope of Works"
         public string? Exclusions { get; set; }
+
+        // Simpro link - set once the variation has been sent to Simpro
+        public int? SimproJobId { get; set; }
+        public int? SimproSectionId { get; set; }
+        public int? SimproCostCenterId { get; set; }
+        public string? SimproSyncedAt { get; set; }
+
+        public bool IsInSimpro => SimproSectionId.HasValue && SimproCostCenterId.HasValue;
+
+        public string SimproStatus => IsInSimpro
+            ? $"Sent #{SimproJobId} {SimproSyncedAt}"
+            : "";
 
         public string VariationType
         {

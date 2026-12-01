@@ -8,6 +8,9 @@ namespace VAR
 {
     public class VariationEditorForm : Form
     {
+        /// <summary>True once the user has saved at least once in this editor session.</summary>
+        public bool SavedAnyChanges { get; private set; }
+
         private DatabaseHelper _dbHelper;
         private int? _variationId;
         private Variation _variation;
@@ -1198,6 +1201,7 @@ namespace VAR
                 _variationId = savedId;
                 _variation.Id = savedId;  // Important: Update the variation object's ID
                 _hasUnsavedChanges = false;
+                SavedAnyChanges = true;
                 ComputeDataHash();
 
                 string outputFolder = System.IO.Directory.GetCurrentDirectory();

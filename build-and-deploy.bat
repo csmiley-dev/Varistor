@@ -73,6 +73,7 @@ echo              Done.
 echo.
 echo [Step 6b] Ensuring default config files exist on X:\BMS\Programs\VAR\ ...
 if not exist "X:\BMS\Programs\VAR\staff.json" copy "VAR\config-templates\staff.json" "X:\BMS\Programs\VAR\staff.json" >nul
+if not exist "X:\BMS\Programs\VAR\simpro.json" copy "VAR\config-templates\simpro.json" "X:\BMS\Programs\VAR\simpro.json" >nul
 echo              Done. (existing files, if any, were left untouched)
 
 echo.

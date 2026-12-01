@@ -1,0 +1,8 @@
+{
+  "BuildUrl": "https://ljservices.simprosuite.com",
+  "ApiKey": "PASTE-API-KEY-HERE",
+  "CompanyId": 0,
+  "CostCenterName": "Onsite",
+  "ApprovedStage": "InProgress",
+  "LockType": "Items"
+}
