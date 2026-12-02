@@ -1,0 +1,8 @@
+[
+  { "Description": "Administration",         "HourlyRate": "Administration Rate",       "CostCentre": "Onsite",              "Hours": 1 },
+  { "Description": "Drafting",               "HourlyRate": "Junior Engineer",           "CostCentre": "Offsite_Engineering" },
+  { "Description": "Programming & Graphics", "HourlyRate": "Junior Engineer",           "CostCentre": "Offsite_Engineering" },
+  { "Description": "Commissioning",          "HourlyRate": "Service Tech_Normal",       "CostCentre": "Offsite_Engineering" },
+  { "Description": "Project Management",     "HourlyRate": "Project_Manager",           "CostCentre": "Onsite" },
+  { "Description": "Modify Switchboard",     "HourlyRate": "Const_Normal_Tradesperson", "CostCentre": "Offsite_Manufacture" }
+]

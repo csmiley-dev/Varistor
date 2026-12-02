@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
@@ -31,12 +32,50 @@ namespace VAR
         /// <summary>Lock type applied after the lines are pushed (Items, Estimates or Revised). Empty = don't lock.</summary>
         public string LockType { get; set; } = "Items";
 
+        /// <summary>Simpro labour rates whose name contains any of these are left out when syncing rates.</summary>
+        public List<string> ExcludeRatesContaining { get; set; } = new() { "Site Allowance" };
+
+        /// <summary>Markup (%) used to work back a cost rate for hours at a rate that doesn't match a Simpro labour rate.</summary>
+        public decimal CustomLabourMarkup { get; set; } = 10m;
+
+        /// <summary>
+        /// For hours at a rate that isn't a Simpro labour rate: which Simpro labour type to use,
+        /// keyed by the Varistor rate name (e.g. the original hourly-rates.json names).
+        /// </summary>
+        public Dictionary<string, string> LabourTypeMap { get; set; } = new()
+        {
+            ["Administration"] = "Administration Rate",
+            ["Construct Norm"] = "Const_Normal_Tradesperson",
+            ["Construct O/T"] = "Const_Out of Hours_Tradesperson",
+            ["Svc Tech Norm"] = "Service Tech_Normal",
+            ["Svc Tech O/T"] = "Service Tech_Out of Hours",
+            ["Engineer Norm"] = "Junior Engineer",
+            ["Project Manager"] = "Project_Manager",
+            ["Senior Engineer"] = "Senior Engineer"
+        };
+
+        /// <summary>Simpro labour type used for hours at a non-Simpro rate whose rate name isn't in LabourTypeMap.</summary>
+        public string DefaultLabourType { get; set; } = "Const_Normal_Tradesperson";
+
         public bool IsConfigured =>
             !string.IsNullOrWhiteSpace(BuildUrl) &&
             !string.IsNullOrWhiteSpace(ApiKey) &&
             !ApiKey.StartsWith("PASTE", StringComparison.OrdinalIgnoreCase);
 
-        public static string SettingsPath => Path.Combine(AppContext.BaseDirectory, FileName);
+        /// <summary>
+        /// simpro.json next to the running program, or - for PDC, which lives in
+        /// X:\BMS\Programs\PDC - the one in the sibling VAR folder, so there's only one key to manage.
+        /// </summary>
+        public static string SettingsPath
+        {
+            get
+            {
+                string local = Path.Combine(AppContext.BaseDirectory, FileName);
+                if (File.Exists(local)) return local;
+                string sibling = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "VAR", FileName));
+                return File.Exists(sibling) ? sibling : local;
+            }
+        }
 
         public static SimproSettings Load()
         {

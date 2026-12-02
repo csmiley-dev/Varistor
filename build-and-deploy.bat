@@ -74,6 +74,7 @@ echo.
 echo [Step 6b] Ensuring default config files exist on X:\BMS\Programs\VAR\ ...
 if not exist "X:\BMS\Programs\VAR\staff.json" copy "VAR\config-templates\staff.json" "X:\BMS\Programs\VAR\staff.json" >nul
 if not exist "X:\BMS\Programs\VAR\simpro.json" copy "VAR\config-templates\simpro.json" "X:\BMS\Programs\VAR\simpro.json" >nul
+if not exist "X:\BMS\Programs\VAR\line-presets.json" copy "VAR\config-templates\line-presets.json" "X:\BMS\Programs\VAR\line-presets.json" >nul
 echo              Done. (existing files, if any, were left untouched)
 
 echo.
@@ -95,6 +96,6 @@ echo USAGE:
 echo 1. Go to X:\Projects\
 echo 2. Double-click PDC.lnk
 echo 3. Create a new project
-echo 4. Use Varistor.bat in the project's Variations folder
+echo 4. Use Variation Master.bat in the project's Variations folder
 echo.
 pause

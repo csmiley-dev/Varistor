@@ -39,6 +39,7 @@ namespace VAR
         private Button btnPrintSummary;
         private Button btnSendToSimpro;
         private Button btnSimproJob;
+        private Button btnRates;
         private SimproSettings? _simproSettings;
         private string? _simproSettingsError;
         private int _selectedRowIndex = -1;
@@ -281,6 +282,24 @@ namespace VAR
             btnSimproJob.FlatAppearance.BorderSize = 0;
             btnSimproJob.Click += BtnSimproJob_Click;
 
+            btnRates = new Button
+            {
+                Location = new Point(1390, 420),
+                Size = new Size(140, 35),
+                Text = "Hourly Rates",
+                BackColor = Color.FromArgb(225, 230, 240),
+                ForeColor = Color.Black,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 9),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            btnRates.FlatAppearance.BorderSize = 0;
+            btnRates.Click += (s, e) =>
+            {
+                using var ratesForm = new RatesForm(_dbHelper, () => GetSimproSettings(showMessage: true));
+                ratesForm.ShowDialog(this);
+            };
+
             // Summary boxes
             grpAllVariations = new GroupBox
             {
@@ -397,6 +416,8 @@ namespace VAR
             this.Controls.Add(btnPrintSummary);
             this.Controls.Add(btnSendToSimpro);
             this.Controls.Add(btnSimproJob);
+            this.Controls.Add(btnRates);
+            this.Shown += async (s, e) => await RefreshCostCentreCacheQuietlyAsync();
             this.Controls.Add(grpAllVariations);
             this.Controls.Add(grpApprovedVariations);
             this.Controls.Add(grpVoidedVariations);
@@ -473,6 +494,7 @@ namespace VAR
             btnPrintSummary.Top = buttonsTop;
             btnSendToSimpro.Top = buttonsTop;
             btnSimproJob.Top = buttonsTop;
+            btnRates.Top = buttonsTop;
 
             int allVariationsTop = buttonsTop + ButtonRowHeight + GapButtonsToSummary;
             grpAllVariations.Top = allVariationsTop;
@@ -1186,6 +1208,15 @@ namespace VAR
             }
 
             await SendToSimproAsync(variation.Id, confirm: true);
+        }
+
+        /// <summary>Keeps the editor's Cost Centre list current. Silent - it's fine to be offline.</summary>
+        private async Task RefreshCostCentreCacheQuietlyAsync()
+        {
+            var settings = GetSimproSettings(showMessage: false);
+            if (settings == null) return;
+            try { await new SimproSync(_dbHelper, settings).RefreshCostCentreCacheAsync(); }
+            catch { /* offline or Simpro unavailable - the cached list is used */ }
         }
 
         private void BtnSimproJob_Click(object? sender, EventArgs e)

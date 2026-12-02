@@ -16,6 +16,12 @@ namespace VAR
         private Variation _variation;
         private List<LineItem> _lineItems;
         private List<HourlyRate> _hourlyRates;
+        private List<LinePreset> _presets = new();
+        private List<string> _costCentres = new();
+        private string _defaultCostCentre = "Onsite";
+        private bool _applyingPreset;
+        private Button btnSyncRates;
+        private Button btnRevertRates;
         private List<string> _staffNames;
         private bool _hasUnsavedChanges = false;
 
@@ -62,6 +68,8 @@ namespace VAR
             _dbHelper = dbHelper;
             _variationId = variationId;
             _hourlyRates = _dbHelper.GetHourlyRates();
+            _presets = LinePresets.Load();
+            _defaultCostCentre = LoadDefaultCostCentre();
 
             if (_variationId.HasValue)
             {
@@ -83,13 +91,17 @@ namespace VAR
                     _lineItems.Add(new LineItem { ItemNumber = i, ItemType = "Cost" });
                 }
 
-                // Pre-fill the first row as an Administration line, if that rate still exists
-                var adminRate = _hourlyRates.FirstOrDefault(r => string.Equals(r.RateName, "Administration", StringComparison.OrdinalIgnoreCase));
+                // Pre-fill the first row as an Administration line (from the "Administration"
+                // quick-pick preset), if its rate exists in this project's rates
+                var adminPreset = _presets.FirstOrDefault(p => p.Description.Trim().Equals("Administration", StringComparison.OrdinalIgnoreCase));
+                var adminRate = FindRate(adminPreset?.HourlyRate) ?? FindRate("Administration Rate") ?? FindRate("Administration");
                 if (adminRate != null)
                 {
-                    _lineItems[0].ItemDescription = "Administration";
-                    _lineItems[0].HourlyQty = 1;
+                    _lineItems[0].ItemDescription = adminPreset?.Description ?? "Administration";
+                    _lineItems[0].HourlyQty = adminPreset?.Hours ?? 1;
                     _lineItems[0].HourlyRate = adminRate.RateValue;
+                    _lineItems[0].RateName = adminRate.RateName;
+                    _lineItems[0].CostCentre = string.IsNullOrWhiteSpace(adminPreset?.CostCentre) ? _defaultCostCentre : adminPreset!.CostCentre;
                 }
             }
 
@@ -261,6 +273,8 @@ namespace VAR
             dgvLineItems.EditingControlShowing += DgvLineItems_EditingControlShowing;
             dgvLineItems.CellFormatting += DgvLineItems_CellFormatting;
             dgvLineItems.KeyDown += DgvLineItems_KeyDown;
+            // A value missing from a dropdown's list (e.g. an old cost centre) shouldn't crash the grid.
+            dgvLineItems.DataError += (s, e) => { e.ThrowException = false; };
             EnableDoubleBuffering(dgvLineItems);
 
             // Scope of Works and Exclusions, side by side (between the grid and the Add/Move
@@ -422,6 +436,32 @@ namespace VAR
             btnPrint.FlatAppearance.BorderSize = 0;
             btnPrint.Click += BtnPrint_Click;
 
+            btnSyncRates = new Button
+            {
+                Text = "Sync Rates",
+                Location = new Point(leftMargin + 840, topMargin + rowHeight * 3 + 590),
+                Size = new Size(120, 35),
+                BackColor = Color.FromArgb(0, 120, 212),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 9, FontStyle.Bold)
+            };
+            btnSyncRates.FlatAppearance.BorderSize = 0;
+            btnSyncRates.Click += BtnSyncRates_Click;
+
+            btnRevertRates = new Button
+            {
+                Text = "Revert Rates",
+                Location = new Point(leftMargin + 970, topMargin + rowHeight * 3 + 590),
+                Size = new Size(120, 35),
+                BackColor = Color.FromArgb(205, 133, 63),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 9, FontStyle.Bold)
+            };
+            btnRevertRates.FlatAppearance.BorderSize = 0;
+            btnRevertRates.Click += BtnRevertRates_Click;
+
             // Save status label
             lblSaveStatus = new Label
             {
@@ -467,6 +507,8 @@ namespace VAR
             this.Controls.Add(btnSave);
             this.Controls.Add(btnClose);
             this.Controls.Add(btnPrint);
+            this.Controls.Add(btnSyncRates);
+            this.Controls.Add(btnRevertRates);
             this.Controls.Add(lblSaveStatus);
 
             ApplyGridSizeAndLayout();
@@ -514,6 +556,8 @@ namespace VAR
             btnSave.Top = notesBottom + GridBottomOffsetActionButtons;
             btnClose.Top = notesBottom + GridBottomOffsetActionButtons;
             btnPrint.Top = notesBottom + GridBottomOffsetActionButtons;
+            btnSyncRates.Top = notesBottom + GridBottomOffsetActionButtons;
+            btnRevertRates.Top = notesBottom + GridBottomOffsetActionButtons;
         }
 
         private void LoadData()
@@ -549,6 +593,7 @@ namespace VAR
 
             // Setup grid columns
             dgvLineItems.Columns.Clear();
+            _costCentres = BuildCostCentreList();
 
             dgvLineItems.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -558,11 +603,24 @@ namespace VAR
                 ReadOnly = true
             });
 
+            // Quick Pick: choosing one fills Description, Hourly Rate and Cost Centre from
+            // line-presets.json. Description can still be typed freely as before.
+            var presetOptions = new List<string> { "" };
+            presetOptions.AddRange(_presets.Select(p => p.Description.Trim()).Distinct());
+            dgvLineItems.Columns.Add(new DataGridViewComboBoxColumn
+            {
+                Name = "QuickPick",
+                HeaderText = "Quick Pick",
+                FillWeight = 120,
+                DataSource = presetOptions.ToArray(),
+                DefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(245, 240, 255), WrapMode = DataGridViewTriState.False }
+            });
+
             dgvLineItems.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = "ItemDescription",
                 HeaderText = "Description",
-                FillWeight = 350,
+                FillWeight = 290,
                 DefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.True },
                 CellTemplate = new TextEditCell()
             });
@@ -576,6 +634,15 @@ namespace VAR
                 DefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(230, 240, 255) }
             };
             dgvLineItems.Columns.Add(typeColumn);
+
+            dgvLineItems.Columns.Add(new DataGridViewComboBoxColumn
+            {
+                Name = "CostCentre",
+                HeaderText = "Cost Centre",
+                FillWeight = 140,
+                DataSource = _costCentres.ToArray(),
+                DefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(230, 245, 240), WrapMode = DataGridViewTriState.False }
+            });
 
             dgvLineItems.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -611,7 +678,7 @@ namespace VAR
             });
 
             // Create hourly rate dropdown with rates and custom option
-            var rateOptions = _hourlyRates.Select(r => $"{r.RateName} (${r.RateValue:F2})").ToList();
+            var rateOptions = _hourlyRates.Select(r => r.Label).ToList();
             rateOptions.Add("Custom");
             var hourlyRateColumn = new DataGridViewComboBoxColumn
             {
@@ -657,6 +724,13 @@ namespace VAR
                 DefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(255, 245, 230), Format = "C2" }
             });
 
+            // Hidden: the rate name a Custom-priced line belongs to (so Sync Rates can update it),
+            // and the rate before the last Sync Rates (so Revert Rates can restore it).
+            foreach (var hidden in new[] { "RateNameHint", "OrigRateName", "OrigHourlyRate" })
+            {
+                dgvLineItems.Columns.Add(new DataGridViewTextBoxColumn { Name = hidden, Visible = false });
+            }
+
             // Load line items into grid
             foreach (var item in _lineItems)
             {
@@ -671,20 +745,15 @@ namespace VAR
                 row.Cells["MaterialTotal"].Value = item.MaterialTotal;
                 row.Cells["HourlyQty"].Value = item.HourlyQty == 0 ? "" : item.HourlyQty.ToString();
 
+                row.Cells["QuickPick"].Value = "";
+                row.Cells["CostCentre"].Value = string.IsNullOrWhiteSpace(item.CostCentre) ? _defaultCostCentre : item.CostCentre;
+                row.Cells["OrigRateName"].Value = item.OrigRateName ?? "";
+                row.Cells["OrigHourlyRate"].Value = item.OrigHourlyRate?.ToString() ?? "";
+
                 // Set hourly rate
                 if (item.HourlyRate > 0)
                 {
-                    var matchingRate = _hourlyRates.FirstOrDefault(r => r.RateValue == item.HourlyRate);
-                    if (matchingRate != null)
-                    {
-                        row.Cells["HourlyRate"].Value = $"{matchingRate.RateName} (${matchingRate.RateValue:F2})";
-                        row.Cells["CustomRate"].Value = "";
-                    }
-                    else
-                    {
-                        row.Cells["HourlyRate"].Value = "Custom";
-                        row.Cells["CustomRate"].Value = item.HourlyRate.ToString();
-                    }
+                    SetRowRate(row, item.RateName, item.HourlyRate, matchByValueIfNoName: true);
                 }
 
                 row.Cells["LabourTotal"].Value = item.LabourTotal;
@@ -777,6 +846,18 @@ namespace VAR
 
             var row = dgvLineItems.Rows[e.RowIndex];
 
+            if (e.ColumnIndex == dgvLineItems.Columns["QuickPick"].Index)
+            {
+                ApplyQuickPick(e.RowIndex);
+                return; // ApplyQuickPick sets the other cells, which recalculates the row
+            }
+
+            // Picking a named rate from the dropdown replaces any remembered custom-rate name
+            if (e.ColumnIndex == dgvLineItems.Columns["HourlyRate"].Index && GetSelectedRate(row) != null)
+            {
+                row.Cells["RateNameHint"].Value = "";
+            }
+
             // Re-wrap and resize the row for the committed description text (covers paste,
             // programmatic edits, etc. in addition to the live-typing handler)
             if (e.ColumnIndex == dgvLineItems.Columns["ItemDescription"].Index)
@@ -809,19 +890,16 @@ namespace VAR
             decimal hourRate = 0;
 
             // Get hourly rate
-            string rateSelection = row.Cells["HourlyRate"].Value?.ToString() ?? "";
-            if (rateSelection == "Custom")
+            var selectedRate = GetSelectedRate(row);
+            if (selectedRate != null)
+            {
+                hourRate = selectedRate.RateValue;
+                if (!string.IsNullOrEmpty(row.Cells["CustomRate"].Value?.ToString()))
+                    row.Cells["CustomRate"].Value = "";
+            }
+            else if ((row.Cells["HourlyRate"].Value?.ToString() ?? "") == "Custom")
             {
                 hourRate = ParseDecimalFromCurrency(row.Cells["CustomRate"].Value);
-            }
-            else if (!string.IsNullOrEmpty(rateSelection))
-            {
-                var matchingRate = _hourlyRates.FirstOrDefault(r => rateSelection.StartsWith(r.RateName));
-                if (matchingRate != null)
-                {
-                    hourRate = matchingRate.RateValue;
-                    row.Cells["CustomRate"].Value = "";
-                }
             }
 
             // Get item type
@@ -1029,6 +1107,231 @@ namespace VAR
             return 0;
         }
 
+        // ===================== rates / presets / cost centres =====================
+
+        private HourlyRate? FindRate(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            return _hourlyRates.FirstOrDefault(r => r.RateName.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>The named project rate picked in the row's Hourly Rate dropdown, or null (blank / Custom).</summary>
+        private HourlyRate? GetSelectedRate(DataGridViewRow row)
+        {
+            string selection = row.Cells["HourlyRate"].Value?.ToString() ?? "";
+            if (selection.Length == 0 || selection == "Custom") return null;
+            return _hourlyRates.FirstOrDefault(r => r.Label == selection);
+        }
+
+        /// <summary>
+        /// Shows a line's rate: the matching named rate if its value is current, otherwise
+        /// Custom at the stored value (remembering the rate name so Sync Rates can update it).
+        /// </summary>
+        private void SetRowRate(DataGridViewRow row, string? rateName, decimal value, bool matchByValueIfNoName)
+        {
+            HourlyRate? match = null;
+            if (!string.IsNullOrWhiteSpace(rateName))
+            {
+                var byName = FindRate(rateName);
+                if (byName != null && byName.RateValue == value) match = byName;
+            }
+            else if (matchByValueIfNoName)
+            {
+                match = _hourlyRates.FirstOrDefault(r => r.RateValue == value);
+            }
+
+            if (match != null)
+            {
+                row.Cells["HourlyRate"].Value = match.Label;
+                row.Cells["CustomRate"].Value = "";
+                row.Cells["RateNameHint"].Value = "";
+            }
+            else
+            {
+                row.Cells["HourlyRate"].Value = "Custom";
+                row.Cells["CustomRate"].Value = value.ToString();
+                row.Cells["RateNameHint"].Value = rateName ?? "";
+            }
+            UpdateCustomRateState(row.Index);
+        }
+
+        private static string LoadDefaultCostCentre()
+        {
+            try
+            {
+                string name = SimproSettings.Load().CostCenterName;
+                return string.IsNullOrWhiteSpace(name) ? "Onsite" : name.Trim();
+            }
+            catch
+            {
+                return "Onsite";
+            }
+        }
+
+        /// <summary>Simpro cost centres (cached) plus any used by presets or existing lines, default first.</summary>
+        private List<string> BuildCostCentreList()
+        {
+            var names = new List<string>();
+            void Add(string? n)
+            {
+                if (string.IsNullOrWhiteSpace(n)) return;
+                n = n.Trim();
+                if (!names.Any(x => x.Equals(n, StringComparison.OrdinalIgnoreCase))) names.Add(n);
+            }
+
+            Add(_defaultCostCentre);
+            foreach (var n in _dbHelper.GetCachedCostCentres()) Add(n);
+            foreach (var p in _presets) Add(p.CostCentre);
+            foreach (var l in _lineItems) Add(l.CostCentre);
+            return names;
+        }
+
+        private void ApplyQuickPick(int rowIndex)
+        {
+            if (_applyingPreset) return;
+            var row = dgvLineItems.Rows[rowIndex];
+            string choice = row.Cells["QuickPick"].Value?.ToString() ?? "";
+            if (choice.Length == 0) return;
+
+            var preset = _presets.FirstOrDefault(p => p.Description.Trim() == choice);
+            if (preset == null) return;
+
+            _applyingPreset = true;
+            try
+            {
+                row.Cells["ItemDescription"].Value = preset.Description.Trim();
+
+                if (!string.IsNullOrWhiteSpace(preset.CostCentre))
+                {
+                    string cc = _costCentres.FirstOrDefault(c => c.Equals(preset.CostCentre.Trim(), StringComparison.OrdinalIgnoreCase))
+                                ?? preset.CostCentre.Trim();
+                    row.Cells["CostCentre"].Value = cc;
+                }
+
+                var rate = FindRate(preset.HourlyRate);
+                if (rate != null)
+                {
+                    row.Cells["HourlyRate"].Value = rate.Label;
+                    row.Cells["CustomRate"].Value = "";
+                    row.Cells["RateNameHint"].Value = "";
+                    UpdateCustomRateState(rowIndex);
+                }
+                else if (!string.IsNullOrWhiteSpace(preset.HourlyRate))
+                {
+                    MessageBox.Show(
+                        $"The rate '{preset.HourlyRate}' for '{preset.Description}' isn't in this project's hourly rates.\n\n" +
+                        "Pick a rate for this line, or sync the project's rates from Simpro (Hourly Rates on the main screen).",
+                        "Quick Pick", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+
+                if (preset.Hours.HasValue && ParseDecimal(row.Cells["HourlyQty"].Value) == 0)
+                    row.Cells["HourlyQty"].Value = preset.Hours.Value.ToString("0.##");
+            }
+            finally
+            {
+                _applyingPreset = false;
+            }
+
+            // Recalculate the row (the cell changes above were made while suppressed)
+            DgvLineItems_CellValueChanged(dgvLineItems, new DataGridViewCellEventArgs(dgvLineItems.Columns["HourlyQty"].Index, rowIndex));
+
+            // Clear the Quick Pick cell once applied, after the grid has finished this edit
+            BeginInvoke(new Action(() =>
+            {
+                if (rowIndex < dgvLineItems.Rows.Count)
+                    dgvLineItems.Rows[rowIndex].Cells["QuickPick"].Value = "";
+            }));
+        }
+
+        private void BtnSyncRates_Click(object? sender, EventArgs e)
+        {
+            dgvLineItems.EndEdit();
+
+            int updated = 0, alreadyCurrent = 0;
+            var unmatched = new List<string>();
+
+            foreach (DataGridViewRow row in dgvLineItems.Rows)
+            {
+                var selected = GetSelectedRate(row);
+                bool isCustom = (row.Cells["HourlyRate"].Value?.ToString() ?? "") == "Custom";
+                if (selected == null && !isCustom) continue; // no rate on this line
+
+                string name = selected?.RateName ?? (row.Cells["RateNameHint"].Value?.ToString() ?? "");
+                decimal currentValue = selected?.RateValue ?? ParseDecimalFromCurrency(row.Cells["CustomRate"].Value);
+                var target = FindRate(name);
+
+                if (target == null)
+                {
+                    if (currentValue != 0)
+                        unmatched.Add($"Item {row.Cells["ItemNumber"].Value}: {(name.Length > 0 ? name : "custom")} {currentValue:C2}");
+                    continue;
+                }
+
+                if (selected != null && selected.RateName == target.RateName)
+                {
+                    alreadyCurrent++;
+                    continue;
+                }
+
+                // Remember the pre-sync rate once, so Revert Rates goes back to the original
+                if (string.IsNullOrEmpty(row.Cells["OrigHourlyRate"].Value?.ToString()))
+                {
+                    row.Cells["OrigRateName"].Value = name;
+                    row.Cells["OrigHourlyRate"].Value = currentValue.ToString();
+                }
+
+                row.Cells["HourlyRate"].Value = target.Label;
+                row.Cells["CustomRate"].Value = "";
+                row.Cells["RateNameHint"].Value = "";
+                UpdateCustomRateState(row.Index);
+                updated++;
+            }
+
+            UpdateTotals();
+            if (updated > 0) _hasUnsavedChanges = true;
+
+            string message = updated > 0
+                ? $"{updated} line(s) updated to the project's current rates. Save to keep the changes (Revert Rates undoes this)."
+                : "No lines needed updating.";
+            if (unmatched.Count > 0)
+                message += "\n\nThese lines use a rate that isn't in the project's current rates, so they weren't changed - pick a rate for them if needed:\n" +
+                           string.Join("\n", unmatched.Take(15));
+            MessageBox.Show(message, "Sync Rates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void BtnRevertRates_Click(object? sender, EventArgs e)
+        {
+            dgvLineItems.EndEdit();
+
+            var rows = dgvLineItems.Rows.Cast<DataGridViewRow>()
+                .Where(r => decimal.TryParse(r.Cells["OrigHourlyRate"].Value?.ToString(), out _))
+                .ToList();
+            if (rows.Count == 0)
+            {
+                MessageBox.Show("There are no synced rates to revert on this variation.", "Revert Rates",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var answer = MessageBox.Show($"Put {rows.Count} line(s) back to the rates they had before Sync Rates?",
+                "Revert Rates", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (answer != DialogResult.OK) return;
+
+            foreach (var row in rows)
+            {
+                decimal value = decimal.Parse(row.Cells["OrigHourlyRate"].Value!.ToString()!);
+                string name = row.Cells["OrigRateName"].Value?.ToString() ?? "";
+                SetRowRate(row, name.Length > 0 ? name : null, value, matchByValueIfNoName: false);
+                row.Cells["OrigRateName"].Value = "";
+                row.Cells["OrigHourlyRate"].Value = "";
+            }
+
+            UpdateTotals();
+            _hasUnsavedChanges = true;
+            MessageBox.Show("Rates reverted. Save to keep the changes.", "Revert Rates",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
         private void UpdateTotals()
         {
             decimal materialSubtotal = 0;
@@ -1055,6 +1358,8 @@ namespace VAR
 
             row.Cells["ItemNumber"].Value = nextItemNumber;
             row.Cells["ItemType"].Value = "Cost";
+            row.Cells["QuickPick"].Value = "";
+            row.Cells["CostCentre"].Value = _defaultCostCentre;
             row.Cells["MaterialTotal"].Value = 0;
             row.Cells["LabourTotal"].Value = 0;
             row.Cells["LineTotal"].Value = 0;
@@ -1164,19 +1469,23 @@ namespace VAR
                 decimal hourQty = ParseDecimal(row.Cells["HourlyQty"].Value);
                 decimal hourRate = 0;
 
-                string rateSelection = row.Cells["HourlyRate"].Value?.ToString() ?? "";
-                if (rateSelection == "Custom")
+                string? rateName = null;
+                var selectedRate = GetSelectedRate(row);
+                if (selectedRate != null)
+                {
+                    hourRate = selectedRate.RateValue;
+                    rateName = selectedRate.RateName;
+                }
+                else if ((row.Cells["HourlyRate"].Value?.ToString() ?? "") == "Custom")
                 {
                     hourRate = ParseDecimalFromCurrency(row.Cells["CustomRate"].Value);
+                    string hint = row.Cells["RateNameHint"].Value?.ToString() ?? "";
+                    rateName = hint.Length > 0 ? hint : null;
                 }
-                else if (!string.IsNullOrEmpty(rateSelection))
-                {
-                    var matchingRate = _hourlyRates.FirstOrDefault(r => rateSelection.StartsWith(r.RateName));
-                    if (matchingRate != null)
-                    {
-                        hourRate = matchingRate.RateValue;
-                    }
-                }
+
+                string costCentre = row.Cells["CostCentre"].Value?.ToString() ?? "";
+                string origRateName = row.Cells["OrigRateName"].Value?.ToString() ?? "";
+                decimal? origHourlyRate = decimal.TryParse(row.Cells["OrigHourlyRate"].Value?.ToString(), out var orig) ? orig : null;
 
                 var lineItem = new LineItem
                 {
@@ -1186,7 +1495,11 @@ namespace VAR
                     MaterialQty = matQty,
                     MaterialCost = matCost,
                     HourlyQty = hourQty,
-                    HourlyRate = hourRate
+                    HourlyRate = hourRate,
+                    RateName = rateName,
+                    CostCentre = string.IsNullOrWhiteSpace(costCentre) ? _defaultCostCentre : costCentre,
+                    OrigRateName = origHourlyRate.HasValue && origRateName.Length > 0 ? origRateName : null,
+                    OrigHourlyRate = origHourlyRate
                 };
 
                 lineItems.Add(lineItem);

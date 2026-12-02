@@ -13,4 +13,10 @@
     <PackageReference Include="System.Data.SQLite.Core" Version="1.0.118" />
   </ItemGroup>
 
+  <!-- Shared with Varistor: Simpro settings (simpro.json) and API client -->
+  <ItemGroup>
+    <Compile Include="..\VAR\SimproSettings.cs" Link="Simpro\SimproSettings.cs" />
+    <Compile Include="..\VAR\SimproClient.cs" Link="Simpro\SimproClient.cs" />
+  </ItemGroup>
+
 </Project>

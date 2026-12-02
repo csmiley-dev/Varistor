@@ -13,6 +13,7 @@ xcopy "VAR\bin\Release\net8.0-windows\win-x64\publish\*.*" "X:\BMS\Programs\VAR\
 
 if not exist "X:\BMS\Programs\VAR\staff.json" copy "VAR\config-templates\staff.json" "X:\BMS\Programs\VAR\staff.json" >nul
 if not exist "X:\BMS\Programs\VAR\simpro.json" copy "VAR\config-templates\simpro.json" "X:\BMS\Programs\VAR\simpro.json" >nul
+if not exist "X:\BMS\Programs\VAR\line-presets.json" copy "VAR\config-templates\line-presets.json" "X:\BMS\Programs\VAR\line-presets.json" >nul
 
 echo Done!
 pause

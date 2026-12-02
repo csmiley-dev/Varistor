@@ -11,9 +11,12 @@ namespace VAR
 {
     /// <summary>
     /// Pushes a Varistor variation into its Simpro project job as an embedded (standard)
-    /// variation: one variation section + one cost centre, carrying the variation's PO,
-    /// approval date, scope/exclusions and its line items as fixed-price one-off lines.
-    /// Re-sending updates the same section/cost centre rather than creating a duplicate.
+    /// variation: one variation section, with one cost centre per Simpro cost centre used by
+    /// its lines (Onsite, Offsite_Engineering, ...). Each cost centre carries the variation's
+    /// PO, approval date and scope/exclusions (in Info). Materials go in as one-off lines;
+    /// hours go in as Simpro labour lines (in hours) at the Simpro labour type whose sell rate
+    /// matches, or as one-off labour lines with a worked-back cost when no Simpro rate matches.
+    /// Re-sending updates the same section/cost centres rather than creating duplicates.
     /// </summary>
     public class SimproSync
     {
@@ -36,6 +39,36 @@ namespace VAR
 
         public static string SectionName(Variation v) => $"{v.VariationNumber} - {v.VariationName}";
 
+        public string DefaultCostCentre => string.IsNullOrWhiteSpace(_settings.CostCenterName) ? "Onsite" : _settings.CostCenterName.Trim();
+
+        // ===================== rates / cost centre lists =====================
+
+        /// <summary>Current Simpro labour rates as project hourly rates (sell rate = cost x markup).</summary>
+        public async Task<List<HourlyRate>> FetchSimproRatesAsync()
+        {
+            using var client = new SimproClient(_settings);
+            var rates = SimproLaborRate.Filter(await client.GetLaborRatesAsync(), _settings.ExcludeRatesContaining);
+            return rates.Select(r => new HourlyRate
+            {
+                RateName = r.Name,
+                RateValue = r.SellRate,
+                SimproLaborTypeId = r.Id,
+                CostRate = r.CostRate,
+                Markup = r.Markup
+            }).ToList();
+        }
+
+        /// <summary>Refreshes the project's cached list of Simpro cost centres. Returns the names.</summary>
+        public async Task<List<string>> RefreshCostCentreCacheAsync()
+        {
+            using var client = new SimproClient(_settings);
+            var list = await client.GetSetupCostCentersAsync();
+            _db.SaveCachedCostCentres(list);
+            return list.Select(c => c.Name).ToList();
+        }
+
+        // ===================== send =====================
+
         /// <summary>Creates or updates the variation in Simpro. Returns a short description of what happened.</summary>
         public async Task<string> SendApprovedAsync(ProjectInfo project, Variation variation)
         {
@@ -45,7 +78,10 @@ namespace VAR
             int jobId = ResolveJobNumber(project)
                 ?? throw new SimproException($"This project has no Simpro job number. Project number is '{project.ProjectNumber}'.\nSet it with the Simpro Job button.");
 
-            var lineItems = _db.GetLineItems(variation.Id);
+            var lineItems = _db.GetLineItems(variation.Id)
+                .Where(l => l.LineTotal != 0 || l.MaterialQty != 0 || l.HourlyQty != 0)
+                .OrderBy(l => l.ItemNumber)
+                .ToList();
 
             using var client = new SimproClient(_settings);
 
@@ -54,22 +90,60 @@ namespace VAR
             if (!string.Equals(job.Type, "Project", StringComparison.OrdinalIgnoreCase))
                 throw new SimproException($"Simpro job #{jobId} ({job.Name}) is a {job.Type} job. Variations can only be added to Project jobs.");
 
+            var setupCostCentres = await client.GetSetupCostCentersAsync();
+            _db.SaveCachedCostCentres(setupCostCentres);
+            var simproRates = await client.GetLaborRatesAsync();
+            // Project rates (current + original) let older lines saved without a rate name be identified by value.
+            var projectRates = _db.GetHourlyRates().Concat(_db.GetOriginalHourlyRates()).ToList();
+
+            // Group the lines by Simpro cost centre, checking every name exists in Simpro first.
+            var groups = new Dictionary<string, List<LineItem>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in lineItems)
+            {
+                string name = string.IsNullOrWhiteSpace(line.CostCentre) ? DefaultCostCentre : line.CostCentre!.Trim();
+                if (!groups.TryGetValue(name, out var list)) groups[name] = list = new List<LineItem>();
+                list.Add(line);
+            }
+            if (groups.Count == 0) groups[DefaultCostCentre] = new List<LineItem>();
+
+            var unknown = groups.Keys.Where(k => !setupCostCentres.Any(c => c.Name.Equals(k, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (unknown.Count > 0)
+                throw new SimproException($"These cost centres don't exist in Simpro: {string.Join(", ", unknown)}\n\n" +
+                    $"Simpro has: {string.Join(", ", setupCostCentres.Select(c => c.Name))}");
+
+            // ---- section ----
             int? sectionId = variation.SimproJobId == jobId ? variation.SimproSectionId : null;
-            int? costCenterId = variation.SimproJobId == jobId ? variation.SimproCostCenterId : null;
-
-            // The link may be stale if someone deleted the section/cost centre in Simpro.
             if (sectionId.HasValue && !await client.SectionExistsAsync(jobId, sectionId.Value))
-            {
                 sectionId = null;
-                costCenterId = null;
-            }
-            if (sectionId.HasValue && costCenterId.HasValue &&
-                !await client.CostCenterExistsAsync(jobId, sectionId.Value, costCenterId.Value))
+
+            var existing = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (sectionId.HasValue)
             {
-                costCenterId = null;
+                existing = _db.GetSimproCostCenters(variation.Id);
+
+                // Variations sent by the first version of the integration only stored one cost centre.
+                if (existing.Count == 0 && variation.SimproCostCenterId.HasValue)
+                {
+                    existing[DefaultCostCentre] = variation.SimproCostCenterId.Value;
+                    _db.SetSimproCostCenter(variation.Id, DefaultCostCentre, variation.SimproCostCenterId.Value);
+                }
+
+                // Drop links to cost centres someone has deleted in Simpro.
+                foreach (var kv in existing.ToList())
+                {
+                    if (!await client.CostCenterExistsAsync(jobId, sectionId.Value, kv.Value))
+                    {
+                        existing.Remove(kv.Key);
+                        _db.SetSimproCostCenter(variation.Id, kv.Key, null);
+                    }
+                }
+            }
+            else
+            {
+                _db.ClearSimproCostCenters(variation.Id);
             }
 
-            bool isUpdate = costCenterId.HasValue;
+            bool isUpdate = sectionId.HasValue;
 
             if (!sectionId.HasValue)
             {
@@ -82,40 +156,75 @@ namespace VAR
                 await client.RenameSectionAsync(jobId, sectionId.Value, SectionName(variation));
             }
 
-            var costCenterBody = BuildCostCenterBody(variation, _settings.ApprovedStage, approved: true);
-
-            if (!costCenterId.HasValue)
+            // ---- one cost centre per group ----
+            int? firstCostCenterId = null;
+            int customLabourLines = 0;
+            foreach (var group in groups)
             {
-                int setupCostCenterId = await client.FindSetupCostCenterIdAsync(_settings.CostCenterName)
-                    ?? throw new SimproException($"Couldn't find a Simpro cost centre called '{_settings.CostCenterName}'.\nCheck CostCenterName in simpro.json.");
-                costCenterBody["CostCenter"] = setupCostCenterId;
-                costCenterBody["AutoCalculateLabor"] = false;
+                string ccName = setupCostCentres.First(c => c.Name.Equals(group.Key, StringComparison.OrdinalIgnoreCase)).Name;
+                int setupId = setupCostCentres.First(c => c.Name == ccName).Id;
 
-                costCenterId = await client.CreateCostCenterAsync(jobId, sectionId.Value, costCenterBody);
-                _db.SaveSimproLink(variation.Id, jobId, sectionId, costCenterId, null);
+                var body = BuildCostCenterBody(variation, ccName, _settings.ApprovedStage, approved: true);
+
+                if (!existing.TryGetValue(ccName, out int costCenterId))
+                {
+                    body["CostCenter"] = setupId;
+                    body["AutoCalculateLabor"] = false;
+                    costCenterId = await client.CreateCostCenterAsync(jobId, sectionId.Value, body);
+                    _db.SetSimproCostCenter(variation.Id, ccName, costCenterId);
+                }
+                else
+                {
+                    await client.TryUnlockCostCenterAsync(jobId, sectionId.Value, costCenterId);
+                    await client.UpdateCostCenterAsync(jobId, sectionId.Value, costCenterId, body);
+                }
+
+                var (oneOffs, labour, custom) = BuildItems(group.Value, simproRates, projectRates);
+                customLabourLines += custom;
+                await client.ReplaceOneOffsAsync(jobId, sectionId.Value, costCenterId, oneOffs);
+                await client.ReplaceLaborAsync(jobId, sectionId.Value, costCenterId, labour);
+
+                if (!string.IsNullOrWhiteSpace(_settings.LockType))
+                    await client.LockCostCenterAsync(jobId, sectionId.Value, costCenterId, _settings.LockType);
+
+                firstCostCenterId ??= costCenterId;
             }
-            else
+
+            // ---- cost centres no longer used by any line ----
+            var leftOver = new List<string>();
+            foreach (var kv in existing.Where(kv => !groups.Keys.Contains(kv.Key, StringComparer.OrdinalIgnoreCase)).ToList())
             {
-                await client.TryUnlockCostCenterAsync(jobId, sectionId.Value, costCenterId.Value);
-                await client.UpdateCostCenterAsync(jobId, sectionId.Value, costCenterId.Value, costCenterBody);
+                if (await client.TryDeleteCostCenterAsync(jobId, sectionId.Value, kv.Value))
+                {
+                    _db.SetSimproCostCenter(variation.Id, kv.Key, null);
+                }
+                else
+                {
+                    // Probably already claimed - empty it instead so the totals stay right.
+                    await client.TryUnlockCostCenterAsync(jobId, sectionId.Value, kv.Value);
+                    await client.ReplaceOneOffsAsync(jobId, sectionId.Value, kv.Value, new JsonArray());
+                    await client.ReplaceLaborAsync(jobId, sectionId.Value, kv.Value, new JsonArray());
+                    leftOver.Add(kv.Key);
+                }
             }
-
-            await client.ReplaceOneOffsAsync(jobId, sectionId.Value, costCenterId.Value, BuildOneOffs(lineItems));
-
-            if (!string.IsNullOrWhiteSpace(_settings.LockType))
-                await client.LockCostCenterAsync(jobId, sectionId.Value, costCenterId.Value, _settings.LockType);
 
             string syncedAt = DateTime.Now.ToString("dd-MM-yyyy");
-            _db.SaveSimproLink(variation.Id, jobId, sectionId, costCenterId, syncedAt);
+            _db.SaveSimproLink(variation.Id, jobId, sectionId, firstCostCenterId, syncedAt);
 
-            return isUpdate
+            var msg = new StringBuilder(isUpdate
                 ? $"Updated {variation.VariationNumber} in Simpro job #{jobId}."
-                : $"Added {variation.VariationNumber} to Simpro job #{jobId}.";
+                : $"Added {variation.VariationNumber} to Simpro job #{jobId}.");
+            msg.Append($"\n\nCost centres: {string.Join(", ", groups.Keys)}");
+            if (customLabourLines > 0)
+                msg.Append($"\n\n{customLabourLines} labour line(s) use a rate that isn't a Simpro labour rate. They went in as Simpro labour at your sell rate, with the cost worked back at {_settings.CustomLabourMarkup:0.##}% markup.");
+            if (leftOver.Count > 0)
+                msg.Append($"\n\nNo lines use {string.Join(", ", leftOver)} any more, but Simpro wouldn't delete it (it may have been claimed), so it has been emptied instead.");
+            return msg.ToString();
         }
 
         /// <summary>
         /// For a variation already in Simpro that has gone back to Pending or been voided in Varistor:
-        /// sets the Simpro cost centre to Awaiting Approval (pending) or Declined (voided). Nothing is deleted.
+        /// sets its Simpro cost centres to Awaiting Approval (pending) or Declined (voided). Nothing is deleted.
         /// </summary>
         public async Task<string> SetNotApprovedAsync(Variation variation, bool voided)
         {
@@ -125,33 +234,53 @@ namespace VAR
             using var client = new SimproClient(_settings);
             int jobId = variation.SimproJobId.Value;
             int sectionId = variation.SimproSectionId!.Value;
-            int costCenterId = variation.SimproCostCenterId!.Value;
 
-            if (!await client.CostCenterExistsAsync(jobId, sectionId, costCenterId))
+            var costCentres = _db.GetSimproCostCenters(variation.Id);
+            if (costCentres.Count == 0 && variation.SimproCostCenterId.HasValue)
+                costCentres[DefaultCostCentre] = variation.SimproCostCenterId.Value;
+
+            string stage = voided ? "Declined" : "AwaitingApproval";
+            int updated = 0;
+            foreach (var kv in costCentres)
+            {
+                if (!await client.CostCenterExistsAsync(jobId, sectionId, kv.Value))
+                {
+                    _db.SetSimproCostCenter(variation.Id, kv.Key, null);
+                    continue;
+                }
+
+                await client.TryUnlockCostCenterAsync(jobId, sectionId, kv.Value);
+                await client.UpdateCostCenterAsync(jobId, sectionId, kv.Value,
+                    BuildCostCenterBody(variation, kv.Key, stage, approved: false));
+                if (!string.IsNullOrWhiteSpace(_settings.LockType))
+                    await client.LockCostCenterAsync(jobId, sectionId, kv.Value, _settings.LockType);
+                updated++;
+            }
+
+            if (updated == 0)
             {
                 _db.SaveSimproLink(variation.Id, null, null, null, null);
+                _db.ClearSimproCostCenters(variation.Id);
                 return $"{variation.VariationNumber} is no longer in Simpro job #{jobId}, so the link has been cleared.";
             }
 
-            string stage = voided ? "Declined" : "AwaitingApproval";
-            await client.TryUnlockCostCenterAsync(jobId, sectionId, costCenterId);
-            await client.UpdateCostCenterAsync(jobId, sectionId, costCenterId, BuildCostCenterBody(variation, stage, approved: false));
-            if (!string.IsNullOrWhiteSpace(_settings.LockType))
-                await client.LockCostCenterAsync(jobId, sectionId, costCenterId, _settings.LockType);
-
-            _db.SaveSimproLink(variation.Id, jobId, sectionId, costCenterId, DateTime.Now.ToString("dd-MM-yyyy"));
+            _db.SaveSimproLink(variation.Id, jobId, sectionId, variation.SimproCostCenterId, DateTime.Now.ToString("dd-MM-yyyy"));
             return voided
                 ? $"{variation.VariationNumber} marked Declined in Simpro job #{jobId}."
                 : $"{variation.VariationNumber} set to Awaiting Approval in Simpro job #{jobId}.";
         }
 
-        private static JsonObject BuildCostCenterBody(Variation v, string stage, bool approved)
+        // ===================== payloads =====================
+
+        private static JsonObject BuildCostCenterBody(Variation v, string costCentreName, string stage, bool approved)
         {
             var body = new JsonObject
             {
-                ["Name"] = Truncate(v.VariationName, 100),
+                ["Name"] = Truncate(costCentreName, 100),
                 ["Stage"] = stage,
-                ["Notes"] = BuildNotesHtml(v),
+                // "Description" is the cost centre's Info tab; Notes is left empty.
+                ["Description"] = BuildInfoHtml(v),
+                ["Notes"] = "",
                 ["OrderNo"] = approved ? (v.PurchaseOrder ?? "") : ""
             };
 
@@ -164,11 +293,17 @@ namespace VAR
             return body;
         }
 
-        private static JsonArray BuildOneOffs(List<LineItem> lineItems)
+        /// <summary>
+        /// Splits lines into Simpro one-off items (materials, plus hours at non-Simpro rates) and
+        /// labour items (hours at a Simpro labour type). Returns how many labour lines were custom.
+        /// </summary>
+        private (JsonArray OneOffs, JsonArray Labour, int CustomLabour) BuildItems(List<LineItem> lines, List<SimproLaborRate> simproRates, List<HourlyRate>? projectRates = null)
         {
-            var items = new JsonArray();
+            var oneOffs = new JsonArray();
+            var labour = new JsonArray();
+            int custom = 0;
 
-            foreach (var line in lineItems.OrderBy(l => l.ItemNumber))
+            foreach (var line in lines)
             {
                 bool refund = line.ItemType == "Refund";
                 decimal sign = refund ? -1m : 1m;
@@ -177,28 +312,116 @@ namespace VAR
 
                 if (line.MaterialQty != 0 && line.MaterialCost != 0)
                 {
-                    items.Add(OneOff("Material", desc, line.MaterialQty * sign, line.MaterialCost));
+                    oneOffs.Add(new JsonObject
+                    {
+                        ["Type"] = "Material",
+                        ["Description"] = Truncate(desc, 1000),
+                        ["BillableStatus"] = "Billable",
+                        ["SellPriceExDiscount"] = Math.Round(line.MaterialCost, 2),
+                        ["Total"] = new JsonObject { ["Qty"] = line.MaterialQty * sign }
+                    });
                 }
 
                 if (line.HourlyQty != 0 && line.HourlyRate != 0)
                 {
-                    items.Add(OneOff("Labor", $"Labour - {desc}", line.HourlyQty * sign, line.HourlyRate));
+                    decimal sell = Math.Round(line.HourlyRate, 2);
+                    var match = MatchLaborRate(line, simproRates);
+                    if (match != null)
+                    {
+                        // Simpro labour type at its own rate: keeps Simpro's cost; sell set exactly to
+                        // Varistor's rate (Simpro's cost x markup can be a fraction of a cent off).
+                        labour.Add(new JsonObject
+                        {
+                            ["LaborType"] = match.Id,
+                            ["SellPriceExDiscount"] = sell,
+                            ["Total"] = new JsonObject { ["Qty"] = line.HourlyQty * sign }
+                        });
+                        continue;
+                    }
+
+                    custom++;
+                    decimal markup = _settings.CustomLabourMarkup;
+                    decimal cost = Math.Round(sell / (1m + markup / 100m), 2, MidpointRounding.AwayFromZero);
+                    var labourType = PickLabourTypeForCustomRate(line, simproRates, projectRates);
+                    if (labourType != null)
+                    {
+                        // Rate isn't a Simpro rate: still real labour hours, at the closest Simpro labour
+                        // type, with Varistor's sell rate and a cost worked back from it.
+                        labour.Add(new JsonObject
+                        {
+                            ["LaborType"] = labourType.Id,
+                            ["LaborRate"] = cost,
+                            ["SellPriceExDiscount"] = sell,
+                            ["Total"] = new JsonObject { ["Qty"] = line.HourlyQty * sign }
+                        });
+                    }
+                    else
+                    {
+                        // No usable Simpro labour type at all - fall back to a one-off labour line.
+                        oneOffs.Add(new JsonObject
+                        {
+                            ["Type"] = "Labor",
+                            ["Description"] = Truncate($"Labour - {desc}", 1000),
+                            ["BillableStatus"] = "Billable",
+                            ["EstimatedCost"] = cost,
+                            ["SellPriceExDiscount"] = sell,
+                            ["Total"] = new JsonObject { ["Qty"] = line.HourlyQty * sign }
+                        });
+                    }
                 }
             }
 
-            return items;
+            return (oneOffs, labour, custom);
         }
 
-        private static JsonObject OneOff(string type, string description, decimal qty, decimal unitSell) => new JsonObject
+        /// <summary>
+        /// The Simpro labour rate for a line: same name and sell rate, or (for lines without a
+        /// rate name) the Simpro rate whose sell rate equals the line's rate. Null = no match.
+        /// </summary>
+        public static SimproLaborRate? MatchLaborRate(LineItem line, List<SimproLaborRate> simproRates)
         {
-            ["Type"] = type,
-            ["Description"] = Truncate(description, 1000),
-            ["BillableStatus"] = "Billable",
-            ["SellPriceExDiscount"] = Math.Round(unitSell, 2),
-            ["Total"] = new JsonObject { ["Qty"] = qty }
-        };
+            const decimal tolerance = 0.005m;
 
-        private static string BuildNotesHtml(Variation v)
+            if (!string.IsNullOrWhiteSpace(line.RateName))
+            {
+                var byName = simproRates.FirstOrDefault(r => r.Name.Equals(line.RateName!.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (byName != null && Math.Abs(byName.SellRate - line.HourlyRate) < tolerance)
+                    return byName;
+            }
+
+            return simproRates
+                .Where(r => Math.Abs(r.SellRate - line.HourlyRate) < tolerance)
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+        }
+
+        /// <summary>
+        /// Simpro labour type for hours at a rate that doesn't match a Simpro rate: the line's rate
+        /// name if Simpro has it, else LabourTypeMap for that name, else DefaultLabourType.
+        /// </summary>
+        private SimproLaborRate? PickLabourTypeForCustomRate(LineItem line, List<SimproLaborRate> simproRates, List<HourlyRate>? projectRates)
+        {
+            SimproLaborRate? ByName(string? n) => string.IsNullOrWhiteSpace(n) ? null :
+                simproRates.FirstOrDefault(r => r.Name.Equals(n.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            string? name = line.RateName;
+            if (string.IsNullOrWhiteSpace(name) && projectRates != null)
+                name = projectRates.FirstOrDefault(r => r.RateValue == line.HourlyRate)?.RateName;
+
+            var type = ByName(name);
+            if (type != null) return type;
+
+            if (!string.IsNullOrWhiteSpace(name) && _settings.LabourTypeMap != null)
+            {
+                var mapped = _settings.LabourTypeMap.FirstOrDefault(kv => kv.Key.Trim().Equals(name!.Trim(), StringComparison.OrdinalIgnoreCase));
+                type = ByName(mapped.Value);
+                if (type != null) return type;
+            }
+
+            return ByName(_settings.DefaultLabourType) ?? simproRates.FirstOrDefault();
+        }
+
+        private static string BuildInfoHtml(Variation v)
         {
             var sb = new StringBuilder();
             sb.Append($"<p><strong>{Html(v.VariationNumber)} - {Html(v.VariationName)}</strong></p>");
@@ -208,7 +431,6 @@ namespace VAR
                 sb.Append($"<p><strong>Exclusions</strong><br>{Html(v.Exclusions).Replace("\n", "<br>")}</p>");
             if (v.IsApproved)
                 sb.Append($"<p>Approved by {Html(v.ApprovedBy)} on {Html(v.ApprovedDate)}. PO: {Html(v.PurchaseOrder)}</p>");
-            sb.Append("<p><em>Sent from Varistor - edit the variation in Varistor and re-send rather than editing here.</em></p>");
             return sb.ToString();
         }
 

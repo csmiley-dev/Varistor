@@ -4,5 +4,7 @@
   "CompanyId": 0,
   "CostCenterName": "Onsite",
   "ApprovedStage": "InProgress",
-  "LockType": "Items"
+  "LockType": "Items",
+  "ExcludeRatesContaining": [ "Site Allowance" ],
+  "CustomLabourMarkup": 10
 }

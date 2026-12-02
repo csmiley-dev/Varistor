@@ -31,6 +31,64 @@ namespace VAR
             EnsureColumnExists(connection, "SimproCostCenterId", "INTEGER");
             EnsureColumnExists(connection, "SimproSyncedAt", "TEXT");
             EnsureColumnExists(connection, "SimproJobNumber", "TEXT", "Project");
+            EnsureColumnExists(connection, "RatesSource", "TEXT", "Project");
+
+            // Line items: which named rate / Simpro cost centre each line uses, plus the
+            // pre-sync rate so "Sync Rates" in the editor can be reverted.
+            EnsureColumnExists(connection, "RateName", "TEXT", "LineItems");
+            EnsureColumnExists(connection, "CostCentre", "TEXT", "LineItems");
+            EnsureColumnExists(connection, "OrigRateName", "TEXT", "LineItems");
+            EnsureColumnExists(connection, "OrigHourlyRate", "REAL", "LineItems");
+
+            // Hourly rates: Simpro labour type details when a rate came from Simpro
+            Execute(connection, @"CREATE TABLE IF NOT EXISTS HourlyRates (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    RateName TEXT NOT NULL UNIQUE,
+                    RateValue REAL NOT NULL)");
+            EnsureColumnExists(connection, "SimproLaborTypeId", "INTEGER", "HourlyRates");
+            EnsureColumnExists(connection, "CostRate", "REAL", "HourlyRates");
+            EnsureColumnExists(connection, "Markup", "REAL", "HourlyRates");
+
+            // Snapshot of the rates the project was set up with, for "Revert to original".
+            // Projects created before this existed: their current rates ARE the originals.
+            bool hadOriginals = TableExists(connection, "OriginalHourlyRates");
+            Execute(connection, @"CREATE TABLE IF NOT EXISTS OriginalHourlyRates (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    RateName TEXT NOT NULL UNIQUE,
+                    RateValue REAL NOT NULL,
+                    SimproLaborTypeId INTEGER,
+                    CostRate REAL,
+                    Markup REAL)");
+            if (!hadOriginals)
+            {
+                Execute(connection, @"INSERT INTO OriginalHourlyRates (RateName, RateValue, SimproLaborTypeId, CostRate, Markup)
+                    SELECT RateName, RateValue, SimproLaborTypeId, CostRate, Markup FROM HourlyRates");
+            }
+
+            // Simpro cost centres created for each variation (one per cost centre used by its lines)
+            Execute(connection, @"CREATE TABLE IF NOT EXISTS SimproCostCenters (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    VariationId INTEGER NOT NULL,
+                    CostCentreName TEXT NOT NULL,
+                    SimproCostCenterId INTEGER NOT NULL)");
+
+            // Cached list of Simpro's setup cost centres, so the editor works offline
+            Execute(connection, @"CREATE TABLE IF NOT EXISTS SimproCostCentreList (
+                    Id INTEGER PRIMARY KEY,
+                    Name TEXT NOT NULL)");
+        }
+
+        private static void Execute(SQLiteConnection connection, string sql)
+        {
+            using var command = new SQLiteCommand(sql, connection);
+            command.ExecuteNonQuery();
+        }
+
+        private static bool TableExists(SQLiteConnection connection, string tableName)
+        {
+            using var command = new SQLiteCommand("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=@name", connection);
+            command.Parameters.AddWithValue("@name", tableName);
+            return Convert.ToInt32(command.ExecuteScalar()) > 0;
         }
 
         private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string columnDefinition, string tableName = "Variations")
@@ -231,7 +289,7 @@ namespace VAR
 
             string query = @"SELECT Id, VariationId, ItemNumber, ItemDescription, ItemType,
                             MaterialQty, MaterialCost, MaterialTotal, HourlyQty, HourlyRate,
-                            LabourTotal, LineTotal
+                            LabourTotal, LineTotal, RateName, CostCentre, OrigRateName, OrigHourlyRate
                             FROM LineItems WHERE VariationId = @variationId ORDER BY ItemNumber";
 
             using var command = new SQLiteCommand(query, connection);
@@ -250,7 +308,11 @@ namespace VAR
                     MaterialQty = reader.GetDecimal(5),
                     MaterialCost = reader.GetDecimal(6),
                     HourlyQty = reader.GetDecimal(8),
-                    HourlyRate = reader.GetDecimal(9)
+                    HourlyRate = reader.GetDecimal(9),
+                    RateName = reader.IsDBNull(12) ? null : reader.GetString(12),
+                    CostCentre = reader.IsDBNull(13) ? null : reader.GetString(13),
+                    OrigRateName = reader.IsDBNull(14) ? null : reader.GetString(14),
+                    OrigHourlyRate = reader.IsDBNull(15) ? null : reader.GetDecimal(15)
                 });
             }
 
@@ -346,9 +408,11 @@ namespace VAR
                 {
                     string insertLineItem = @"INSERT INTO LineItems
                         (VariationId, ItemNumber, ItemDescription, ItemType, MaterialQty, MaterialCost,
-                        MaterialTotal, HourlyQty, HourlyRate, LabourTotal, LineTotal)
+                        MaterialTotal, HourlyQty, HourlyRate, LabourTotal, LineTotal,
+                        RateName, CostCentre, OrigRateName, OrigHourlyRate)
                         VALUES (@variationId, @itemNumber, @description, @type, @matQty, @matCost,
-                        @matTotal, @hourQty, @hourRate, @labourTotal, @lineTotal)";
+                        @matTotal, @hourQty, @hourRate, @labourTotal, @lineTotal,
+                        @rateName, @costCentre, @origRateName, @origHourlyRate)";
 
                     using var command = new SQLiteCommand(insertLineItem, connection);
                     command.Parameters.AddWithValue("@variationId", variationId);
@@ -362,6 +426,7 @@ namespace VAR
                     command.Parameters.AddWithValue("@hourRate", lineItem.HourlyRate);
                     command.Parameters.AddWithValue("@labourTotal", lineItem.LabourTotal);
                     command.Parameters.AddWithValue("@lineTotal", lineItem.LineTotal);
+                    AddLineItemExtras(command, lineItem);
                     command.ExecuteNonQuery();
                 }
 
@@ -509,7 +574,21 @@ namespace VAR
             using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
             connection.Open();
 
-            string query = "SELECT Id, RateName, RateValue FROM HourlyRates ORDER BY RateName";
+            return ReadRates(connection, "HourlyRates");
+        }
+
+        /// <summary>The rates this project was set up with (for "Revert to original").</summary>
+        public List<HourlyRate> GetOriginalHourlyRates()
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            return ReadRates(connection, "OriginalHourlyRates");
+        }
+
+        private static List<HourlyRate> ReadRates(SQLiteConnection connection, string table)
+        {
+            var rates = new List<HourlyRate>();
+            string query = $"SELECT Id, RateName, RateValue, SimproLaborTypeId, CostRate, Markup FROM {table} ORDER BY RateName";
             using var command = new SQLiteCommand(query, connection);
             using var reader = command.ExecuteReader();
 
@@ -519,11 +598,142 @@ namespace VAR
                 {
                     Id = reader.GetInt32(0),
                     RateName = reader.GetString(1),
-                    RateValue = reader.GetDecimal(2)
+                    RateValue = reader.GetDecimal(2),
+                    SimproLaborTypeId = reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                    CostRate = reader.IsDBNull(4) ? null : reader.GetDecimal(4),
+                    Markup = reader.IsDBNull(5) ? null : reader.GetDecimal(5)
                 });
             }
 
             return rates;
+        }
+
+        /// <summary>Replaces the project's current hourly rates (used for new variations).</summary>
+        public void ReplaceHourlyRates(List<HourlyRate> rates, string source)
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+
+            using (var delete = new SQLiteCommand("DELETE FROM HourlyRates", connection, transaction))
+                delete.ExecuteNonQuery();
+
+            foreach (var rate in rates)
+            {
+                if (string.IsNullOrWhiteSpace(rate.RateName)) continue;
+                using var insert = new SQLiteCommand(@"INSERT OR REPLACE INTO HourlyRates (RateName, RateValue, SimproLaborTypeId, CostRate, Markup)
+                    VALUES (@name, @value, @typeId, @cost, @markup)", connection, transaction);
+                insert.Parameters.AddWithValue("@name", rate.RateName.Trim());
+                insert.Parameters.AddWithValue("@value", rate.RateValue);
+                insert.Parameters.AddWithValue("@typeId", (object?)rate.SimproLaborTypeId ?? DBNull.Value);
+                insert.Parameters.AddWithValue("@cost", (object?)rate.CostRate ?? DBNull.Value);
+                insert.Parameters.AddWithValue("@markup", (object?)rate.Markup ?? DBNull.Value);
+                insert.ExecuteNonQuery();
+            }
+
+            using (var update = new SQLiteCommand("UPDATE Project SET RatesSource = @source", connection, transaction))
+            {
+                update.Parameters.AddWithValue("@source", source);
+                update.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+        }
+
+        public void RevertHourlyRatesToOriginal()
+        {
+            ReplaceHourlyRates(GetOriginalHourlyRates(), "Original (project setup)");
+        }
+
+        public string GetRatesSource()
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var command = new SQLiteCommand("SELECT RatesSource FROM Project LIMIT 1", connection);
+            var value = command.ExecuteScalar();
+            return value == null || value is DBNull ? "Original (project setup)" : value.ToString()!;
+        }
+
+        // ---------- Simpro cost centres ----------
+
+        /// <summary>Cached names of Simpro's setup cost centres (for the editor's Cost Centre column).</summary>
+        public List<string> GetCachedCostCentres()
+        {
+            var names = new List<string>();
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var command = new SQLiteCommand("SELECT Name FROM SimproCostCentreList ORDER BY Name", connection);
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) names.Add(reader.GetString(0));
+            return names;
+        }
+
+        public void SaveCachedCostCentres(List<(int Id, string Name)> costCentres)
+        {
+            if (costCentres.Count == 0) return;
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            using (var delete = new SQLiteCommand("DELETE FROM SimproCostCentreList", connection, transaction))
+                delete.ExecuteNonQuery();
+            foreach (var cc in costCentres)
+            {
+                using var insert = new SQLiteCommand("INSERT OR REPLACE INTO SimproCostCentreList (Id, Name) VALUES (@id, @name)", connection, transaction);
+                insert.Parameters.AddWithValue("@id", cc.Id);
+                insert.Parameters.AddWithValue("@name", cc.Name);
+                insert.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
+
+        /// <summary>Simpro cost centre IDs already created for this variation, keyed by cost centre name.</summary>
+        public Dictionary<string, int> GetSimproCostCenters(int variationId)
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var command = new SQLiteCommand("SELECT CostCentreName, SimproCostCenterId FROM SimproCostCenters WHERE VariationId = @id", connection);
+            command.Parameters.AddWithValue("@id", variationId);
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) map[reader.GetString(0)] = reader.GetInt32(1);
+            return map;
+        }
+
+        public void SetSimproCostCenter(int variationId, string costCentreName, int? simproCostCenterId)
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using (var delete = new SQLiteCommand("DELETE FROM SimproCostCenters WHERE VariationId = @id AND CostCentreName = @name COLLATE NOCASE", connection))
+            {
+                delete.Parameters.AddWithValue("@id", variationId);
+                delete.Parameters.AddWithValue("@name", costCentreName);
+                delete.ExecuteNonQuery();
+            }
+            if (simproCostCenterId.HasValue)
+            {
+                using var insert = new SQLiteCommand("INSERT INTO SimproCostCenters (VariationId, CostCentreName, SimproCostCenterId) VALUES (@id, @name, @ccId)", connection);
+                insert.Parameters.AddWithValue("@id", variationId);
+                insert.Parameters.AddWithValue("@name", costCentreName);
+                insert.Parameters.AddWithValue("@ccId", simproCostCenterId.Value);
+                insert.ExecuteNonQuery();
+            }
+        }
+
+        public void ClearSimproCostCenters(int variationId)
+        {
+            using var connection = new SQLiteConnection($"Data Source={_dbPath};Version=3;");
+            connection.Open();
+            using var delete = new SQLiteCommand("DELETE FROM SimproCostCenters WHERE VariationId = @id", connection);
+            delete.Parameters.AddWithValue("@id", variationId);
+            delete.ExecuteNonQuery();
+        }
+
+        private static void AddLineItemExtras(SQLiteCommand command, LineItem lineItem)
+        {
+            command.Parameters.AddWithValue("@rateName", string.IsNullOrWhiteSpace(lineItem.RateName) ? DBNull.Value : lineItem.RateName);
+            command.Parameters.AddWithValue("@costCentre", string.IsNullOrWhiteSpace(lineItem.CostCentre) ? DBNull.Value : lineItem.CostCentre);
+            command.Parameters.AddWithValue("@origRateName", string.IsNullOrWhiteSpace(lineItem.OrigRateName) ? DBNull.Value : lineItem.OrigRateName);
+            command.Parameters.AddWithValue("@origHourlyRate", (object?)lineItem.OrigHourlyRate ?? DBNull.Value);
         }
 
         public void DeleteVariation(int variationId)
@@ -609,9 +819,11 @@ namespace VAR
                 {
                     string insertLineItem = @"INSERT INTO LineItems
                         (VariationId, ItemNumber, ItemDescription, ItemType, MaterialQty, MaterialCost,
-                        MaterialTotal, HourlyQty, HourlyRate, LabourTotal, LineTotal)
+                        MaterialTotal, HourlyQty, HourlyRate, LabourTotal, LineTotal,
+                        RateName, CostCentre, OrigRateName, OrigHourlyRate)
                         VALUES (@variationId, @itemNumber, @description, @type, @matQty, @matCost,
-                        @matTotal, @hourQty, @hourRate, @labourTotal, @lineTotal)";
+                        @matTotal, @hourQty, @hourRate, @labourTotal, @lineTotal,
+                        @rateName, @costCentre, @origRateName, @origHourlyRate)";
 
                     using var lineCommand = new SQLiteCommand(insertLineItem, connection);
                     lineCommand.Parameters.AddWithValue("@variationId", newVariationId);
@@ -625,6 +837,7 @@ namespace VAR
                     lineCommand.Parameters.AddWithValue("@hourRate", lineItem.HourlyRate);
                     lineCommand.Parameters.AddWithValue("@labourTotal", lineItem.LabourTotal);
                     lineCommand.Parameters.AddWithValue("@lineTotal", lineItem.LineTotal);
+                    AddLineItemExtras(lineCommand, lineItem);
                     lineCommand.ExecuteNonQuery();
                 }
 

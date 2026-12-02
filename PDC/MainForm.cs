@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace PDC
@@ -289,7 +290,7 @@ namespace PDC
             {
                 // A .bat launcher (not a .lnk shortcut) so the project folder can be moved/
                 // archived later and still work - see CreateVarLauncher for why.
-                CreateVarLauncher(Path.Combine(variationsFolder, "Varistor.bat"), varExePath);
+                CreateVarLauncher(Path.Combine(variationsFolder, "Variation Master.bat"), varExePath);
             }
             else
             {
@@ -303,10 +304,60 @@ namespace PDC
 
             // Create and seed project database
             string projectDbPath = Path.Combine(variationsFolder, "project.db");
-            DatabaseHelper.CreateProjectDatabase(projectDbPath, projectName, projectNumber, clientName, zzFolderPath);
+            var (simproRates, simproCostCentres, simproProblem) = FetchSimproSetup();
+            DatabaseHelper.CreateProjectDatabase(projectDbPath, projectName, projectNumber, clientName, zzFolderPath,
+                simproRates, simproCostCentres);
+            if (simproProblem != null)
+            {
+                MessageBox.Show($"{simproProblem}\n\nThe project was set up with the rates in hourly-rates.json instead. " +
+                    "You can sync them from Simpro later in Varistor (Hourly Rates).",
+                    "Simpro rates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
 
             // Copy client contacts to project database
             CopyClientContacts(clientName, projectDbPath);
+        }
+
+        /// <summary>
+        /// Current labour rates and cost centres from Simpro, for seeding the new project.
+        /// Returns a problem message (and nulls) if Simpro isn't set up or can't be reached.
+        /// </summary>
+        private static (List<VAR.SimproLaborRate>? Rates, List<(int Id, string Name)>? CostCentres, string? Problem) FetchSimproSetup()
+        {
+            VAR.SimproSettings settings;
+            try
+            {
+                settings = VAR.SimproSettings.Load();
+            }
+            catch (Exception ex)
+            {
+                return (null, null, ex.Message);
+            }
+
+            if (!settings.IsConfigured)
+                return (null, null, $"Simpro isn't set up (no API key in {VAR.SimproSettings.SettingsPath}).");
+
+            try
+            {
+                Cursor.Current = Cursors.WaitCursor;
+                return Task.Run(async () =>
+                {
+                    using var client = new VAR.SimproClient(settings);
+                    var rates = VAR.SimproLaborRate.Filter(await client.GetLaborRatesAsync(), settings.ExcludeRatesContaining);
+                    var costCentres = await client.GetSetupCostCentersAsync();
+                    if (rates.Count == 0)
+                        return ((List<VAR.SimproLaborRate>?)null, (List<(int Id, string Name)>?)costCentres, (string?)"Simpro didn't return any labour rates.");
+                    return ((List<VAR.SimproLaborRate>?)rates, (List<(int Id, string Name)>?)costCentres, (string?)null);
+                }).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                return (null, null, $"Couldn't get the current rates from Simpro:\n{ex.Message}");
+            }
+            finally
+            {
+                Cursor.Current = Cursors.Default;
+            }
         }
 
         private void CreateVarLauncher(string batPath, string varExePath)

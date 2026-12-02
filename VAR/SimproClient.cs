@@ -87,7 +87,11 @@ namespace VAR
         /// <summary>Replaces every one-off item in the cost centre with the given list.</summary>
         public async Task ReplaceOneOffsAsync(int jobId, int sectionId, int costCenterId, JsonArray items)
         {
-            await SendAsync(HttpMethod.Put, $"{Co}/jobs/{jobId}/sections/{sectionId}/costCenters/{costCenterId}/oneOffs/", items);
+            string path = $"{Co}/jobs/{jobId}/sections/{sectionId}/costCenters/{costCenterId}/oneOffs/";
+            if (items.Count == 0)
+                await DeleteAllAsync(path); // Simpro rejects a PUT with an empty list (422)
+            else
+                await SendAsync(HttpMethod.Put, path, items);
         }
 
         public async Task LockCostCenterAsync(int jobId, int sectionId, int costCenterId, string lockType)
@@ -109,15 +113,92 @@ namespace VAR
         /// <summary>Looks up a setup cost centre (Setup > Accounts > Cost Centres) by name.</summary>
         public async Task<int?> FindSetupCostCenterIdAsync(string name)
         {
+            foreach (var cc in await GetSetupCostCentersAsync())
+            {
+                if (string.Equals(cc.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return cc.Id;
+            }
+            return null;
+        }
+
+        /// <summary>All setup cost centres (Setup > Accounts > Cost Centres).</summary>
+        public async Task<List<(int Id, string Name)>> GetSetupCostCentersAsync()
+        {
+            var list = new List<(int Id, string Name)>();
             var node = await SendAsync(HttpMethod.Get, $"{Co}/setup/accounts/costCenters/?columns=ID,Name&pageSize=250");
-            if (node is not JsonArray arr) return null;
+            if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    string? name = item?["Name"]?.GetValue<string>()?.Trim();
+                    if (!string.IsNullOrEmpty(name))
+                        list.Add((item!["ID"]!.GetValue<int>(), name));
+                }
+            }
+            return list;
+        }
+
+        /// <summary>Simpro labour rates (Setup > Labour > Labour Rates), excluding archived ones.</summary>
+        public async Task<List<SimproLaborRate>> GetLaborRatesAsync()
+        {
+            var rates = new List<SimproLaborRate>();
+            var node = await SendAsync(HttpMethod.Get,
+                $"{Co}/setup/labor/laborRates/?columns=ID,Name,CostRate,Markup,Archived&pageSize=250");
+            if (node is not JsonArray arr) return rates;
 
             foreach (var item in arr)
             {
-                if (string.Equals(item?["Name"]?.GetValue<string>()?.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return item!["ID"]!.GetValue<int>();
+                if (item == null) continue;
+                if (item["Archived"]?.GetValue<bool>() == true) continue;
+                string name = item["Name"]?.GetValue<string>()?.Trim() ?? "";
+                if (name.Length == 0) continue;
+
+                rates.Add(new SimproLaborRate
+                {
+                    Id = item["ID"]!.GetValue<int>(),
+                    Name = name,
+                    CostRate = item["CostRate"]?.GetValue<decimal>() ?? 0m,
+                    Markup = item["Markup"]?.GetValue<decimal>() ?? 0m
+                });
             }
-            return null;
+            return rates;
+        }
+
+        /// <summary>Replaces every labour line (Simpro labour types, in hours) in the cost centre.</summary>
+        public async Task ReplaceLaborAsync(int jobId, int sectionId, int costCenterId, JsonArray items)
+        {
+            string path = $"{Co}/jobs/{jobId}/sections/{sectionId}/costCenters/{costCenterId}/labor/";
+            if (items.Count == 0)
+                await DeleteAllAsync(path); // Simpro rejects a PUT with an empty list (422)
+            else
+                await SendAsync(HttpMethod.Put, path, items);
+        }
+
+        /// <summary>Deletes every item in a cost centre item list (labour or one-offs), one at a time.</summary>
+        private async Task DeleteAllAsync(string listPath)
+        {
+            var node = await SendAsync(HttpMethod.Get, $"{listPath}?columns=ID&pageSize=250");
+            if (node is not JsonArray arr) return;
+            foreach (var item in arr)
+            {
+                int? id = item?["ID"]?.GetValue<int>();
+                if (id.HasValue)
+                    await SendAsync(HttpMethod.Delete, $"{listPath}{id.Value}", allow404: true);
+            }
+        }
+
+        /// <summary>Deletes a job cost centre. Returns false if Simpro refuses (e.g. it has been claimed).</summary>
+        public async Task<bool> TryDeleteCostCenterAsync(int jobId, int sectionId, int costCenterId)
+        {
+            try
+            {
+                await SendAsync(HttpMethod.Delete, $"{Co}/jobs/{jobId}/sections/{sectionId}/costCenters/{costCenterId}");
+                return true;
+            }
+            catch (SimproException)
+            {
+                return false;
+            }
         }
 
         // ---------- plumbing ----------
@@ -202,5 +283,27 @@ namespace VAR
         }
 
         public void Dispose() => _http.Dispose();
+    }
+
+    /// <summary>A Simpro labour rate. Simpro stores cost + markup; the sell rate is worked out from them.</summary>
+    public class SimproLaborRate
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = "";
+        public decimal CostRate { get; set; }
+        public decimal Markup { get; set; }
+
+        /// <summary>Sell rate per hour, rounded to cents (cost x (1 + markup%)).</summary>
+        public decimal SellRate => Math.Round(CostRate * (1m + Markup / 100m), 2, MidpointRounding.AwayFromZero);
+
+        public static List<SimproLaborRate> Filter(IEnumerable<SimproLaborRate> rates, IEnumerable<string>? excludeContaining)
+        {
+            var excludes = (excludeContaining ?? Enumerable.Empty<string>()).Where(e => !string.IsNullOrWhiteSpace(e)).ToList();
+            return rates
+                .Where(r => r.SellRate > 0)
+                .Where(r => !excludes.Any(e => r.Name.IndexOf(e, StringComparison.OrdinalIgnoreCase) >= 0))
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
     }
 }

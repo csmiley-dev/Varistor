@@ -165,7 +165,12 @@ namespace PDC
             return contacts;
         }
 
-        public static void CreateProjectDatabase(string dbPath, string projectName, string projectNumber, string clientName, string configFolder)
+        /// <summary>
+        /// Creates a project's project.db. Hourly rates come from Simpro's labour rates when
+        /// <paramref name="simproRates"/> is given, otherwise from hourly-rates.json.
+        /// </summary>
+        public static void CreateProjectDatabase(string dbPath, string projectName, string projectNumber, string clientName, string configFolder,
+            List<VAR.SimproLaborRate>? simproRates = null, List<(int Id, string Name)>? simproCostCentres = null)
         {
             if (File.Exists(dbPath))
                 File.Delete(dbPath);
@@ -180,7 +185,9 @@ namespace PDC
                     Id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ProjectName TEXT NOT NULL,
                     ProjectNumber TEXT NOT NULL,
-                    ClientName TEXT NOT NULL
+                    ClientName TEXT NOT NULL,
+                    SimproJobNumber TEXT,
+                    RatesSource TEXT
                 );";
 
             string createVariationsTable = @"
@@ -214,6 +221,10 @@ namespace PDC
                     HourlyRate REAL,
                     LabourTotal REAL,
                     LineTotal REAL,
+                    RateName TEXT,
+                    CostCentre TEXT,
+                    OrigRateName TEXT,
+                    OrigHourlyRate REAL,
                     FOREIGN KEY(VariationId) REFERENCES Variations(Id)
                 );";
 
@@ -221,7 +232,22 @@ namespace PDC
                 CREATE TABLE IF NOT EXISTS HourlyRates (
                     Id INTEGER PRIMARY KEY AUTOINCREMENT,
                     RateName TEXT NOT NULL UNIQUE,
-                    RateValue REAL NOT NULL
+                    RateValue REAL NOT NULL,
+                    SimproLaborTypeId INTEGER,
+                    CostRate REAL,
+                    Markup REAL
+                );
+                CREATE TABLE IF NOT EXISTS OriginalHourlyRates (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    RateName TEXT NOT NULL UNIQUE,
+                    RateValue REAL NOT NULL,
+                    SimproLaborTypeId INTEGER,
+                    CostRate REAL,
+                    Markup REAL
+                );
+                CREATE TABLE IF NOT EXISTS SimproCostCentreList (
+                    Id INTEGER PRIMARY KEY,
+                    Name TEXT NOT NULL
                 );";
 
             using (var command = new SQLiteCommand(createProjectTable, connection))
@@ -245,17 +271,60 @@ namespace PDC
             }
 
             // Insert project info
-            string insertProject = "INSERT INTO Project (ProjectName, ProjectNumber, ClientName) VALUES (@name, @number, @client)";
+            bool fromSimpro = simproRates != null && simproRates.Count > 0;
+            string ratesSource = fromSimpro
+                ? $"Simpro (at project setup {DateTime.Now:dd-MM-yyyy})"
+                : "hourly-rates.json (at project setup)";
+
+            string insertProject = "INSERT INTO Project (ProjectName, ProjectNumber, ClientName, RatesSource) VALUES (@name, @number, @client, @source)";
             using (var command = new SQLiteCommand(insertProject, connection))
             {
                 command.Parameters.AddWithValue("@name", projectName);
                 command.Parameters.AddWithValue("@number", projectNumber);
                 command.Parameters.AddWithValue("@client", clientName);
+                command.Parameters.AddWithValue("@source", ratesSource);
                 command.ExecuteNonQuery();
             }
 
-            // Seed default hourly rates for this project from hourly-rates.json
-            SeedHourlyRates(connection, configFolder);
+            // Seed this project's hourly rates: Simpro's current labour rates if we have them,
+            // otherwise hourly-rates.json. Also kept as the "original" rates for Revert in Varistor.
+            if (fromSimpro)
+            {
+                foreach (var table in new[] { "HourlyRates", "OriginalHourlyRates" })
+                {
+                    foreach (var rate in simproRates!)
+                    {
+                        string insertRate = $@"INSERT OR REPLACE INTO {table} (RateName, RateValue, SimproLaborTypeId, CostRate, Markup)
+                            VALUES (@name, @value, @typeId, @cost, @markup)";
+                        using var command = new SQLiteCommand(insertRate, connection);
+                        command.Parameters.AddWithValue("@name", rate.Name);
+                        command.Parameters.AddWithValue("@value", rate.SellRate);
+                        command.Parameters.AddWithValue("@typeId", rate.Id);
+                        command.Parameters.AddWithValue("@cost", rate.CostRate);
+                        command.Parameters.AddWithValue("@markup", rate.Markup);
+                        command.ExecuteNonQuery();
+                    }
+                }
+            }
+            else
+            {
+                SeedHourlyRates(connection, configFolder);
+                using var copy = new SQLiteCommand(
+                    "INSERT INTO OriginalHourlyRates (RateName, RateValue) SELECT RateName, RateValue FROM HourlyRates", connection);
+                copy.ExecuteNonQuery();
+            }
+
+            // Cache Simpro's cost centres for Varistor's Cost Centre column
+            if (simproCostCentres != null)
+            {
+                foreach (var cc in simproCostCentres)
+                {
+                    using var command = new SQLiteCommand("INSERT OR REPLACE INTO SimproCostCentreList (Id, Name) VALUES (@id, @name)", connection);
+                    command.Parameters.AddWithValue("@id", cc.Id);
+                    command.Parameters.AddWithValue("@name", cc.Name);
+                    command.ExecuteNonQuery();
+                }
+            }
         }
 
         private static void SeedHourlyRates(SQLiteConnection connection, string configFolder)

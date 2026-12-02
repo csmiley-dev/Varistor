@@ -67,6 +67,16 @@ namespace VAR
         public decimal HourlyQty { get; set; }
         public decimal HourlyRate { get; set; }
         public decimal LabourTotal => HourlyQty * HourlyRate * (ItemType == "Refund" ? -1 : 1);
+
+        /// <summary>Name of the project hourly rate this line uses (null = custom rate / legacy line).</summary>
+        public string? RateName { get; set; }
+
+        /// <summary>Simpro cost centre (Setup > Accounts > Cost Centres) this line goes into. Null = default (Onsite).</summary>
+        public string? CostCentre { get; set; }
+
+        /// <summary>Rate before the last "Sync Rates" in the editor, so it can be reverted. Null = not synced.</summary>
+        public string? OrigRateName { get; set; }
+        public decimal? OrigHourlyRate { get; set; }
         public decimal LineTotal => MaterialTotal + LabourTotal;
     }
 
@@ -74,7 +84,26 @@ namespace VAR
     {
         public int Id { get; set; }
         public string RateName { get; set; } = "";
+
+        /// <summary>Sell rate per hour (ex GST) - what Varistor charges.</summary>
         public decimal RateValue { get; set; }
+
+        // Simpro labour rate details, when the rate came from Simpro
+        public int? SimproLaborTypeId { get; set; }
+        public decimal? CostRate { get; set; }
+        public decimal? Markup { get; set; }
+
+        /// <summary>Text shown in the editor's Hourly Rate dropdown.</summary>
+        public string Label => $"{RateName} (${RateValue:F2})";
+    }
+
+    /// <summary>A quick-pick line from line-presets.json (description + rate + cost centre).</summary>
+    public class LinePreset
+    {
+        public string Description { get; set; } = "";
+        public string? HourlyRate { get; set; }
+        public string? CostCentre { get; set; }
+        public decimal? Hours { get; set; }
     }
 
     public class VariationSummary

@@ -1,0 +1,628 @@
+Commit: e7db46b49f4ff882e116159442ff2c6341f0d7fa
+Author: Cameron <cameron@example.com>
+Date:   2026-08-20 07:14:15
+
+Stack Scope of Works/Exclusions in PDF, add header spacing
+
+- Scope of Works and Exclusions now print stacked (full width each)
+  instead of side by side, per feedback that side-by-side didn't read
+  well on the printed page
+- Small gap added between the Variation heading and the Client line,
+  which were sitting flush against each other
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 822a374f166031363ead080d9b4b5fbbb8b44f6f
+Author: Cameron <cameron@example.com>
+Date:   2026-08-20 07:01:24
+
+Add Exclusions field, rename Notes to Scope of Works, PDF layout fixes
+
+- New "Exclusions" field in the variation editor, side by side with the
+  renamed "Scope of Works" (formerly Notes) box; both persisted via a new
+  Exclusions DB column (Notes column/property kept as-is internally)
+- Individual variation PDF: Scope of Works and Exclusions now render side
+  by side above the line items table instead of below the totals; header
+  reordered to Project, Variation, Client, Contact, Date, Created By;
+  filename now starts with the project number
+- Fixed Material/Labour/Grand Total alignment - AlignRight was only being
+  applied to the wrapping column, so varying label lengths left the dollar
+  amounts at different right edges; now applied per line so they line up
+- Summary PDF table's Notes column relabeled to Scope of Works to match
+- Set defaultMode to acceptEdits in .claude/settings.json to cut down on
+  VS Code permission prompts for file edits
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 255d5dce604811f26b98330c0f5845bdf9290b53
+Author: Cameron <cameron@example.com>
+Date:   2026-08-14 11:27:13
+
+Fix line-items grid: dark-mode black cells, Delete-to-clear, row height on reopen
+
+- Force the cell editing control's colors explicitly on every edit, since
+  Windows dark mode was inconsistently theming the native edit control
+  (black background, white text) independently of the grid's own light
+  theme, making cells appear to "go black" while typing
+- Enable DataGridView double buffering (protected property, set via
+  reflection) and switch AutoSizeRowsMode from the continuous/ambient
+  AllCells mode to None plus targeted AutoResizeRow calls, since AllCells
+  was re-measuring every cell in a row (including the wrapping
+  ItemDescription cell) on every edit anywhere in that row
+- Add Delete key support to clear a selected (non-editing) text cell
+- Re-run row auto-sizing on the form's Shown event, not just from the
+  constructor's LoadData(): the initial call happened before the grid's
+  Fill-mode columns had undergone a real layout pass, so wrap-height for
+  an existing multi-line description was computed against a not-yet-final
+  column width, making the row look collapsed when reopening a variation
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 55686b38e7e7ff9543738cfca6312786f7808536
+Author: Cameron <cameron@example.com>
+Date:   2026-08-10 13:09:15
+
+Replace Varistor shortcut with a launcher batch file
+
+A .lnk shortcut's working directory is a static absolute path baked in at
+creation time, so it goes stale once the project folder is moved/archived -
+Varistor would then fail to find project.db. A .bat launcher re-resolves its
+own folder as the working directory on every launch, so it keeps working
+regardless of where the project folder ends up.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 926ee93af7e677a4736bceaf92d7d52dde06d04e
+Author: Cameron <cameron@example.com>
+Date:   2026-08-07 12:49:03
+
+Add Created By and Notes to variations, plus grid/PDF/date fixes
+
+- New mandatory "Created By" dropdown on the variation editor, backed by an
+  editable staff.json (same pattern as clients/hourly-rates), plus a Notes
+  text box between the grid and the action buttons
+- Show Created By and Notes on both the individual variation PDF and the
+  summary PDF/table
+- Summary grid: highlight only the Approved/Voided status text (bold,
+  colored) instead of the whole row background; styled header bar, cleaner
+  borders, hidden row-header strip
+- Rename "Approved Date" column to "Approved/Voided Date"
+- Fix ApproveVariation writing a timestamp while VoidVariation didn't -
+  both now store date-only, matching what the UI expects
+- Fix line-item cells (MaterialQty, MaterialCost, etc.) rendering solid
+  black while typing: CurrentCellDirtyStateChanged was force-committing
+  every keystroke for every column, not just the combo box columns that
+  actually need it, causing a mid-edit commit+recalculation cascade
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 9d2b2b2a20f6147173465850cebeae1fa0b54486
+Author: Cameron <cameron@example.com>
+Date:   2026-08-06 09:39:00
+
+Add config-driven clients/rates, PDF improvements, app icons, and editor fixes
+
+- PDC: seed clients/hourly-rates from clients.json/hourly-rates.json in the
+  deployed folder instead of hardcoded C# lists, so they're editable without
+  a rebuild; clients sync additively on every launch, rates seed per new project
+- VariationEditorForm: fix description row-height auto-growth while typing,
+  reflow the grid/buttons on window resize, fix dropdown flash/positioning,
+  truncate long hourly-rate names with an ellipsis instead of wrapping/clipping,
+  require a client contact before saving, pre-fill a default Administration
+  line item on new variations
+- PdfGenerator: create a per-variation output subfolder on save and print,
+  keep "#" in variation PDF filenames, make the summary PDF landscape with a
+  status column, voided-row highlighting, a Voided Variations Summary section,
+  and a generation date
+- Add custom app icons (VAR and PDC) embedded via ApplicationIcon and set at
+  runtime via Icon.ExtractAssociatedIcon
+- Add an auto-incrementing Version (1.<commit count>) shown on the summary page
+- Expand .claude/settings.json permissions for this project's normal build/
+  deploy workflow
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: f19d493e508dfc91d9cdf3c0bb218e0bbc661fe0
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 14:44:44
+
+Simplify action dropdown to 3 states and fix click/dropdown positioning
+
+- Reduced ActionCombo to Pending/Approved/Voided; selecting a state now
+  directly triggers the corresponding action (approve/void/revert) instead
+  of requiring a separate action item
+- Set EditMode to EditOnEnter and added a guarded CellClick handler so the
+  dropdown opens on the first click regardless of which cell was previously
+  active
+- Deferred opening the shared combo editing control via BeginInvoke so it
+  no longer flashes open at the previous cell's stale position before
+  snapping to the correct row/column
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 8e14614dea9659786e83f0edb1b668ea840e3102
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 12:42:03
+
+Fix void functionality: state transitions, dropdown UX, and editor blocking
+
+- Updated ApproveVariation to set IsVoided=0, ensuring proper state transitions
+- Separated dropdown states (Pending/Approved/Voided) from actions (Approve/Void/Unapprove/Unvoid)
+- Added EditingControlShowing event to open dropdown immediately on first click
+- Blocked variation editor from opening when double-clicking columns from ApprovedBy onwards
+- Fixed summaries updating correctly when transitioning between approved/voided states
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 1a58f0da4addc0dc540c2e73ca62126a7c2a716f
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:55:21
+
+Fix loading flag timing to prevent dialogs on startup
+
+Moved _isLoadingData = false to the very end of LoadData() after all
+combo box values are set. Previously it was reset before setting the
+combo values, causing CellValueChanged to fire during initial load.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 6b112143337fe2c598a4f82f5464e2e350f75618
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:53:24
+
+Fix infinite dialog loop on action dropdown
+
+Added _isLoadingData flag to prevent CellValueChanged from firing
+during data refresh. This stops the infinite loop where:
+1. User selects action
+2. Dialog shows
+3. LoadData() refreshes grid
+4. CellValueChanged fires again
+5. Dialog shows again (loop)
+
+Now the event only fires for user interactions, not programmatic changes.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 7c72e1f24c70ea5255690cdd0d4e10200a64971d
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:49:50
+
+Fix void UI: rearrange summary boxes and dropdown behavior
+
+Summary Layout Changes:
+- All Variations Summary now spans full width at top
+- Approved and Voided summaries side-by-side below
+- Better visual hierarchy and organization
+
+Action Dropdown Fix:
+- Changed from CellContentClick to CellValueChanged
+- Dropdown now works properly: click opens dropdown menu
+- Dialogs only appear after selecting an option
+- Added CurrentCellDirtyStateChanged for immediate commit
+- Removed old button click behavior from ActionCombo
+
+Layout:
+- Row 1 (Y=470): All Variations (full width)
+- Row 2 (Y=630): Approved (left, green) | Voided (right, red)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: a7051a5933df45e4a25ed17d41afbfae5b1c9ca5
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:41:50
+
+Add database migration for IsVoided column
+
+Migration automatically adds IsVoided column to existing databases that
+don't have it. This allows existing projects to work with the new void
+functionality without manual database modifications.
+
+- Checks for IsVoided column on DatabaseHelper initialization
+- Adds column if missing using ALTER TABLE
+- Default value is 0 (not voided)
+- Runs automatically on every database connection
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 9f0445f94ad525e14c7cba80f386c0e1667aabf1
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:35:18
+
+Add void functionality - complete UI implementation
+
+UI Features:
+- Replace Action button with dropdown: Approve/Void/Unapprove-Unvoid
+- Column header changed to "Approved By / Void Reason"
+- Red row highlighting for voided variations
+- Green row highlighting for approved variations
+- Third summary section: "Voided Variations Summary" with red styling
+- Green styling added to "Approved Variations Summary"
+
+Action Dropdown Behavior:
+- Shows "Approve" for pending variations
+- Shows "Unapprove/Unvoid" for approved or voided variations
+- Approve: Opens ApprovalForm dialog
+- Void: Opens VoidReasonForm dialog (new multiline text input)
+- Unapprove/Unvoid: Shows confirmation, clears both states
+
+Void Dialog (VoidReasonForm):
+- Multiline textbox for entering void reason
+- Validation ensures reason is provided
+- Stores reason in ApprovedBy field
+- Stores void date in ApprovedDate field
+
+Field Editability:
+- ApprovedBy/PurchaseOrder/JobNumber editable when approved OR voided
+- Color-coded backgrounds match row colors
+- Date field always works for voided variations
+
+Summary Display:
+- All Variations: Total additions/credits/net
+- Approved Variations (green): Approved totals
+- Voided Variations (red): Voided totals
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 423f175d4b3d121e1c45ff4d60ba9a4a3ab51666
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 11:31:28
+
+Add void functionality - database schema and backend
+
+Database Changes:
+- Add IsVoided boolean field to Variations table
+- Update all database queries to include IsVoided field
+- Add VoidVariation() method to mark variations as voided
+- Update UnapproveVariation() to clear both IsApproved and IsVoided
+
+Model Changes:
+- Add IsVoided property to Variation model
+- Add VoidedAdditions, VoidedCredits, VoidedNetValue to VariationSummary
+- Update GetVariationSummary() to calculate voided totals
+
+Backend Ready For:
+- Void reason stored in ApprovedBy field when voided
+- Void date stored in ApprovedDate field when voided
+- Purchase Order and Job Number cleared when voided
+- Duplicated variations are never voided
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: ab485263a02d66a84d381be37dc1244967b1e048
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 10:39:12
+
+Use FillWeight for proportional column sizing with auto-fill
+
+Changed from fixed Width to FillWeight to allow columns to auto-fill
+available space while maintaining proportions. The Name column gets
+~30% of space (FillWeight 351 vs total 1260), other columns scale
+proportionally.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 78e16204cd7196aa07a7a8eb9022bd2d1a0a9c8d
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 10:35:09
+
+Fix update-var.bat to actually build before deploying
+
+Added dotnet publish command to rebuild Varistor before copying files.
+Previously it only copied existing files without rebuilding.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: ac20337cd98264a343bad90e59d9720c3cfb5aff
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 10:28:13
+
+Fix column widths not applying - disable AutoSizeColumnsMode
+
+Changed AutoSizeColumnsMode from Fill to None to ensure fixed column
+widths are respected instead of auto-filling available space.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 7673686983eb362b28b406e669a097a533e67ad5
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 10:21:12
+
+Reduce all column widths by 10% and expand Name column
+
+Column width changes:
+- Variation #: 90 → 81px (-10%)
+- Name: 250 → 351px (+101px - receives all freed space)
+- Date: 90 → 81px (-10%)
+- Type: 80 → 72px (-10%)
+- Total Value: 100 → 90px (-10%)
+- Approved By: 120 → 108px (-10%)
+- Purchase Order: 120 → 108px (-10%)
+- Job Number: 120 → 108px (-10%)
+- Approved Date: 130 → 117px (-10%)
+- Print: 60 → 54px (-10%)
+- Action: 100 → 90px (-10%)
+
+Total space redistributed: 101px to Name column for better readability
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 5fcdb2b01809e0c986c4800522d34809155b7f94
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 10:00:12
+
+Update default clients and contacts with real company data
+
+- Replace placeholder clients (Client A, B, C) with actual companies
+- Add 19 real client companies with their contacts
+- Companies include: Corbritt Air Conditioning, Specific Refrigeration Services,
+  Contract Air Conditioning, Entire Mechanical Services, and 15 more
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 838c59e838c69b82f865b4891ab4dac42d9d441d
+Author: Cameron <cameron@example.com>
+Date:   2026-08-03 07:32:13
+
+Add Job Number column and adjust UI layout
+
+Features:
+- Add Job Number field to Variations table schema
+- Add Job Number column to summary page grid
+- Job Number becomes editable when variation is approved
+- Job Number is cleared when variation is unapproved
+- Update database operations to support JobNumber field
+
+UI Improvements:
+- Adjust column widths: reduced most columns by 10-30px
+- Increased Name column width from 200px to 250px
+- New column widths optimized for better readability
+
+Database Changes:
+- PDC: Add JobNumber field to Variations table creation
+- VAR: Update all CRUD operations to include JobNumber
+- Add UpdateJobNumber() method to DatabaseHelper
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 923141aa9ba8064af6bb8bb5fcc3c10e63b1e4be
+Author: Cameron <cameron@example.com>
+Date:   2026-07-31 14:12:58
+
+Update PDF layout, UI improvements, and full-screen support
+
+- PDF: Remove date from top-right header (already shown in main body)
+- PDF: Move Contact field below Client in variation content
+- UI: Start application in maximized mode (1920x1080)
+- UI: DataGridView columns auto-expand to fill screen width
+- UI: Add responsive layout with anchor styles and resize handler
+- UI: Summary group boxes now resize proportionally with window
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 75f364f6e204db7322a3699acefe1ca009d9aaad
+Author: Cameron <cameron@example.com>
+Date:   2026-07-29 07:17:59
+
+Add print functionality, UI improvements, bug fixes, and rename to Varistor
+
+## Features Added
+- PDF print functionality using QuestPDF library
+  - Print summary page with all variations
+  - Print individual variations from grid or editor
+  - Includes LJ Services logo, project info, and formatted tables
+  - Auto-filters empty line items
+  - Custom filenames: {variationNumber}_{variationName}_{timestamp}.pdf
+  - Summary filename: VariationSummary_{projectNumber}_{timestamp}.pdf
+
+## UI Improvements
+- Modern flat button styling with color coding
+- Blue buttons for print, green for save, grey for close
+- Light grey background on all forms
+- Enhanced fonts and labels (Arial, bold headers)
+- Added emoji icons to buttons (📄, 💾, ↑, ↓)
+
+## Program Renamed
+- Changed assembly name from VAR to Varistor
+- Updated all window titles to "Varistor - Variations Manager"
+- Updated PDC to create Varistor.lnk shortcuts
+- Updated batch scripts and error messages
+- Updated single instance helper identifier
+
+## Bug Fixes
+- Fixed action cells appearing blank on startup (now calls LoadData on form shown)
+- Fixed PDF generation size constraint errors (reduced margins and font size)
+- Fixed UNIQUE constraint error on second save (now updates _variation.Id after save)
+- Fixed save status text not visible (repositioned above buttons)
+- Fixed duplicate variation number check with TRIM and COLLATE NOCASE
+- Improved VariationNumberExists to handle whitespace and case sensitivity
+
+## Files Changed
+- VAR/PdfGenerator.cs (NEW) - PDF generation with QuestPDF
+- VAR/VAR.csproj - Added QuestPDF package, renamed assembly, added logo file
+- VAR/SummaryForm.cs - Added print button and icon column, fixed startup refresh
+- VAR/VariationEditorForm.cs - Added print button, fixed save bugs, improved styling
+- VAR/DatabaseHelper.cs - Improved duplicate checking
+- VAR/Program.cs - Updated error messages to Varistor
+- PDC/MainForm.cs - Updated to create Varistor.lnk shortcuts
+- build-and-deploy.bat - Updated references to Varistor
+- update-var.bat - Updated references to Varistor
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 5391695718818e97c2c3ddc9beb4615ec683596b
+Author: Cameron <cameron@example.com>
+Date:   2026-07-28 07:49:26
+
+Fix multiple UI issues and add line item reordering
+
+Summary Page Fixes:
+- Fix Action button text visibility on startup with Shown event
+- Fix column colors remaining consistent on row selection
+- Auto-refresh when variation editor closes
+- New variations always appear at bottom of list
+- Remove variation name uniqueness validation
+
+Variation Editor Improvements:
+- Make ItemNumber read-only and auto-increment
+- Add Move Up/Down buttons for line items with auto-renumbering
+- Fix row selector arrow click crash (check columnIndex >= 0)
+- Add SwapRows and RenumberItems methods
+
+Database Updates:
+- Set DisplayOrder to max+1 for new variations
+- Add UpdateApprovedBy method for editing approval info
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 8f1f19e986dfc18f01f0eaa68d4021f42d983554
+Author: Cameron <cameron@example.com>
+Date:   2026-07-27 08:44:11
+
+Update VAR summary page with new features and DD-MM-YYYY date format
+
+- Remove variation name uniqueness constraint (only number must be unique)
+- Add Purchase Order column after Approved By (editable only when approved)
+- Replace approve checkbox with light green row highlighting
+- Add duplicate variation feature (appends _1 to variation number)
+- Add move up/down buttons for reordering variations
+- Implement DisplayOrder field for custom variation ordering
+- Auto-refresh summary after saving variation
+- Maintain row selection after refresh/approval actions
+- Change all date formats from yyyy-MM-dd to DD-MM-YYYY
+- Clear purchase order when unapproving variation
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+
+========================================
+
+Commit: 9bbf3802fbc92960cee44a6117aea5b335739199
+Author: Cameron <cameron@example.com>
+Date:   2026-07-24 15:00:03
+
+Initial commit: Varistor Project Management Suite
+
+Created two Windows applications for managing construction projects:
+- PDC (Project Directory Creator): Creates standardized project folders
+- VAR (Varistor): Manages project variations with cost tracking and approvals
+
+Key Features:
+- Clean network deployment (apps stored in X:\BMS\Programs\)
+- Projects created in X:\Projects\ with shortcuts to centralized apps
+- SQLite databases for data persistence
+- Single-instance enforcement
+- Auto-calculated totals and validation
+- Approval workflow with timestamps
+- Self-contained .NET 8.0 builds (no runtime installation required)
+
+Architecture:
+- Centralized storage: X:\BMS\Programs\PDC\ and X:\BMS\Programs\VAR- Projects use shortcuts (1KB) instead of copying files (65MB)
+- Each project Variations folder contains only VAR.lnk and project.db
+- Easy updates: update central location once, all projects benefit
+
+
+========================================
