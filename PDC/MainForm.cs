@@ -316,6 +316,18 @@ namespace PDC
 
             // Copy client contacts to project database
             CopyClientContacts(clientName, projectDbPath);
+
+            // Set the project up for Super Eng Tool as well: its database and launcher go in the
+            // project's top folder. Skipped until Super Eng Tool is installed on X:.
+            Cursor.Current = Cursors.WaitCursor;
+            string engProblem = SuperEngToolSetup.SetUp(SuperEngToolSetup.ExePath, projectPath, projectNumber, projectName, clientName);
+            Cursor.Current = Cursors.Default;
+            if (engProblem != null)
+            {
+                MessageBox.Show($"The project was created, but Super Eng Tool couldn't be set up in it:\n\n{engProblem}\n\n" +
+                    "To set it up later, run Super Eng Tool and choose the project folder.",
+                    "Super Eng Tool", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         /// <summary>

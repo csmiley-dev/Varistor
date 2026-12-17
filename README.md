@@ -130,6 +130,9 @@ PDC also:
 - Copies `VAR.exe` from the `zz` folder to the `Variations` folder
 - Creates a `project.db` database seeded with project information
 - Copies client contacts to the project database
+- Sets the project up for Super Eng Tool: `Super Eng Tool.bat` and `SuperEngTool.db` in the project's top
+  folder, with the project number, name and client. Skipped until Super Eng Tool is installed at
+  `X:\BMS\Programs\Super Eng Tool\` (see `PDC/SuperEngToolSetup.cs`)
 
 ### Managing Client List
 
